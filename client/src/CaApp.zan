@@ -213,7 +213,7 @@ public class CaApp : IGuiHostLoop {
         this.BeginBattleUi();
         HeroDef fd = Db.Hero(op.hero);
         string kind = nodeType == Node.Boss ? Tr.T("start_run_battle.1", "首领") : (nodeType == Node.Elite ? Tr.T("start_run_battle.2", "精英") : Tr.T("start_run_battle.3", "对手"));
-        this.Log(kind + "：" + fd.title + "「" + fd.name + "」");
+        this.Log(Tr.F("log.foe", "{0}：{1}「{2}」", kind, fd.title, fd.name));
         if (nodeType == Node.Boss || nodeType == Node.Elite) { CaSound.Roar(); this.fx.Shake(8); }
     }
     void StartDuel(int hero) {
@@ -730,11 +730,12 @@ public class CaApp : IGuiHostLoop {
         }
         HeroDef d = Db.Hero(this.selHero);
         Ui.Panel(44, 350, 1192, 290, 16);
-        G.TextL(70, 382, d.title + "「" + d.name + "」", 0xFFF2D58C, 24, true);
-        G.TextL(70, 414, d.bio, 0xFFE8D8C0, 15, false);
+        string ft = Tr.F("hero.fullTitle", "{0}「{1}」", d.title, d.name);
+        G.TextL(70, 382, ft, 0xFFF2D58C, Tr.Fit(ft, 540, 24, 12), true);
+        G.TextL(70, 412, d.bio, 0xFFE8D8C0, Tr.Fit(d.bio, 540, 15, 10), false);
         G.RRect(70, 432, 520, 56, 10, 0x40000000);
         G.TextL(86, 450, Tr.F("hero.passive_label", "被动 · {0}", d.passive), d.color2, 17, true);
-        G.TextL(86, 474, d.passiveDesc, 0xFFF4EAD8, 15, false);
+        G.TextL(86, 474, d.passiveDesc, 0xFFF4EAD8, Tr.Fit(d.passiveDesc, 496, 15, 10), false);
         int pool = Db.OwnedBy(this.selHero).Count;
         G.TextL(70, 512, Tr.F("heroes.pool", "专属卡池 {0} 张 · 初始牌组 {1} 张", Convert.ToString(pool), Convert.ToString(d.starter.Length)), 0xFFCDB58A, 15, true);
         Tr.TextWrap(70, 528, 540, this.StarterText(d), 0xFFE8D8C0, 14, 20);
@@ -1531,7 +1532,7 @@ public class CaApp : IGuiHostLoop {
             double x = 40 + (i % 4) * 302; double y = 158 + (i / 4) * 164;
             CaArt.Portrait(i, x, y, 96, 124, this.time, 0, true);
             string tag = i < 6 ? (this.meta.HeroUnlocked(i) ? Tr.T("codex_heroes.1", "斗士") : Tr.T("codex_heroes.2", "斗士 · 未解锁")) : (i <= 8 ? Tr.T("start_run_battle.1", "首领") : (i == 11 ? Tr.T("codex_heroes.3", "教学") : Tr.T("start_run_battle.2", "精英")));
-            G.TextL(x + 106, y + 14, hs[i].name + " · " + hs[i].title, 0xFFFFF4E8, 15, true);
+            string hn = hs[i].name + " · " + hs[i].title; G.TextL(x + 106, y + 14, hn, 0xFFFFF4E8, Tr.Fit(hn, 186, 15, 9), true);
             G.TextL(x + 106, y + 36, Tr.F("hero.title_hp", "{0} · {1} 生命", tag, Convert.ToString(hs[i].hp)), 0xA0E8D8C0, 12, false);
             G.TextL(x + 106, y + 58, Tr.F("hero.passive_label", "被动 · {0}", hs[i].passive), hs[i].color2, 13, true);
             Tr.TextWrap(x + 106, y + 70, 180, hs[i].passiveDesc, 0xB0E8D8C0, 12, 16);
@@ -1560,13 +1561,15 @@ public class CaApp : IGuiHostLoop {
     void DrawAchToast() {
         if (this.achShow < 0) { return; }
         double a = Math.Min(1, Math.Min(this.achT * 4, (3.2 - this.achT) * 3));
-        double x = 640 - 190; double y = 8 - (1 - a) * 30;
+        bool top = this.screen == SMap || this.screen == SReward || this.screen == SShop || this.screen == SRest || this.screen == SPick || this.screen == SEvent || this.screen == SBattle;
+        double x = 640 - 190; double y = top ? 8 - (1 - a) * 30 : 662 + (1 - a) * 30;
         G.Shadow(x, y, 380, 52, 12, 14, G.A(0xC0000000, a));
         G.RRect(x, y, 380, 52, 12, G.A(0xF81A1228, a));
         G.RStroke(x, y, 380, 52, 12, G.A(0xFFFFD36A, a), 2);
         CaArt.IconAt(Icon.Crown, x + 28, y + 26, 16, 0xFFF0C85A);
-        G.TextL(x + 52, y + 17, Tr.F("ach.toast", "成就解锁 · {0}", Meta.AchName(this.achShow)), G.A(0xFFFFE08A, a), 15, true);
-        G.TextL(x + 52, y + 37, Tr.F("ach.toast_desc", "{0}（+2 星砂）", Meta.AchDesc(this.achShow)), G.A(0xFFE8D8C0, a), 12, false);
+        string at = Tr.F("ach.toast", "成就解锁 · {0}", Meta.AchName(this.achShow)); string ad = Tr.F("ach.toast_desc", "{0}（+2 星砂）", Meta.AchDesc(this.achShow));
+        G.TextL(x + 52, y + 17, at, G.A(0xFFFFE08A, a), Tr.Fit(at, 316, 15, 9), true);
+        G.TextL(x + 52, y + 37, ad, G.A(0xFFE8D8C0, a), Tr.Fit(ad, 316, 12, 8), false);
     }
 
     // ---------------------------------------------------------------- 设置

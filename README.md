@@ -73,6 +73,33 @@ python3 ../tools/mac/zpx2png.py shots3/*.zpx
 - **斗士差异**：苔婆（回血）和岩叔（护甲）最稳，澜和齿轮最难上手。
 - **单场节奏**：每场战斗平均 2.4–3.9 回合。
 
+## 语言
+
+支持 16 种语言：简体中文（源语言）、繁體中文、English、日本語、한국어、Русский、Español、Português (BR)、Deutsch、Français、Italiano、Polski、Türkçe、Tiếng Việt、ไทย、Bahasa Indonesia。
+
+- **语言选择**：第一次启动先显示语言选择页，预选系统语言。之后可以在「设置 → 语言」里随时切换，切换立即生效，`Db.Reset()` 会重建卡牌、遗物、斗士、奇遇、成就等数据表。
+- **全屏**：设置页的「窗口」一行可以切换，F11 也可以，状态会被记住。
+- **字符串**：所有玩家可见文字都走 `Tr.T` / `Tr.F`，共 782 个键。卡牌描述由 49 个 `op.*` 片段拼成，数字一律用 `{0}` 占位，片段之间用 `op.sep` 分隔，不拼接字符串。
+- **排版**：
+  - 卡名、类型标签、按钮、标题、成就提示用 `Tr.Fit` 自动缩小字号。
+  - 段落用 `Tr.TextWrap` 按语言断行：拉丁语按词断，中日韩泰按字断。
+  - 卡面描述在文字框内逐级缩小字号，直到装下为止。
+  - 中日韩沿用方印，其他文字用横版自适应印章。
+- **文件**：
+  - `lang/zh-Hans.json` 是翻译底本。
+  - `lang/<code>.json` 是 15 种译文。
+  - `lang/GLOSSARY.md` 是各语言的统一术语表，涵盖斗士、被动、首领、节点、货币、升阶、卡牌类型和全部关键词。
+  - `lang/KEYS-NOTES.md` 和 `lang/TRANSLATOR-BRIEF.md` 是给译者的说明。
+  - `client/src/LangData.zan` 由 build.sh 在编译前自动生成。
+- **检查**：
+  - `python3 ../tools/lang.py check client/src`：15 种语言各 782/782，missing 0、extra 0、placeholder 0。
+  - `python3 ../common/platform/tools/loc.py check lang --base zh-Hans --langs all`：错误 0，残留汉字 0。另有「超长」提示，主要是两个汉字的卡名译成西文后达到 11–14 个字母，卡面会自动缩字号。
+- **巡演**：`KIT_LANG=en|ja|ru|de|th` 各跑一遍完整巡演（34 张），没有 `[lang] missing` 输出，每张截图都看过，卡面尤其仔细。缩略拼图在 `shots/i18n/`，每张图拼 4 个画面。
+
+```bash
+KIT_LANG=de KIT_MUTE=1 KIT_OFFSCREEN=1 CA_HEADLESS=1 CA_PROFILE=tour CA_TOUR=$PWD/shots3 ./build/mac/cardarena
+```
+
 ## 代码
 
 | 文件 | 内容 |

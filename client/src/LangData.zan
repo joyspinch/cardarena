@@ -1,0 +1,7 @@
+// 由 tools/lang.py gen 生成，勿手改。翻译在 lang/<code>.json。
+using Kit;
+
+public class LangData {
+    public static void Register() {
+    }
+}

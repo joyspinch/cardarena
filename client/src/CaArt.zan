@@ -1,0 +1,430 @@
+using System;
+using System.Collections.Generic;
+using Kit;
+
+// 星砂竞技场 · 程序化美术：卡面、卡背、图标、斗士立绘、状态徽记。零位图。
+public class CaArt {
+    public const double CW = 130;
+    public const double CH = 180;
+
+    public static int TypeTop(int t) {
+        int[] c = new int[] { 0xFF9A3226, 0xFF2E5F94, 0xFF6E3EA4, 0xFF2E7A5A, 0xFF3A3A3E };
+        return c[t];
+    }
+    public static int TypeBot(int t) {
+        int[] c = new int[] { 0xFF3E120C, 0xFF0F2238, 0xFF261040, 0xFF0C2A1E, 0xFF141416 };
+        return c[t];
+    }
+    public static int RarityCol(int r) {
+        int[] c = new int[] { 0xFF8A8478, 0xFFC8D0DA, 0xFFF0C85A, 0xFFFF8AE0, 0xFFFF8AE0, 0xFF8A8A9A };
+        return c[r];
+    }
+    public static string RarityName(int r) {
+        string[] n = new string[] { Tr.T("rarity.0", "基础"), Tr.T("rarity.1", "普通"), Tr.T("rarity.2", "稀有"), Tr.T("rarity.3", "传说"), Tr.T("rarity.4", "专属"), Tr.T("rarity.5", "特殊") };
+        return n[r];
+    }
+
+    // code = 卡码（id*2+升级）；hl: 0..1 高亮；dim: 不可打出
+    public static void Card(int code, double x, double y, double s, double hl, bool dim, bool shadow) {
+        CardDef c = Db.Of(code);
+        bool up = (code & 1) == 1;
+        double w = CW * s; double h = CH * s; double r = 10 * s;
+        if (shadow) { G.Shadow(x + 3 * s, y + 8 * s, w, h, r, 14 * s, 0xA0000000); }
+        if (hl > 0) { G.Glow(x + w / 2, y + h / 2, w * 0.95, G.A(0xFFFFD36A, hl), 170); }
+        int rc = CaArt.RarityCol(c.rarity);
+        if (c.rarity == 4 && c.owner >= 0) { rc = Db.Hero(c.owner).color2; }
+        G.RRect(x, y, w, h, r, G.Lerp(rc, 0xFF000000, 0.35));
+        G.RGrad(x + 2 * s, y + 2 * s, w - 4 * s, h - 4 * s, r - 1, CaArt.TypeTop(c.type), CaArt.TypeBot(c.type));
+        G.RStroke(x + 4 * s, y + 4 * s, w - 8 * s, h - 8 * s, r - 3, G.A(up ? 0xFF8AFFB0 : rc, 0.85), 1.4 * s);
+        // 画窗
+        double ax = x + 10 * s; double ay = y + 30 * s; double aw = w - 20 * s; double ah = 62 * s;
+        G.RGrad(ax, ay, aw, ah, 6 * s, G.Lerp(CaArt.TypeTop(c.type), 0xFF000000, 0.55), G.Lerp(CaArt.TypeBot(c.type), 0xFF000000, 0.3));
+        int[] ics = new int[] { 0xFFFFC08A, 0xFFA8D8FF, 0xFFE0B8FF, 0xFFA8F0C8, 0xFF9A9AA8 };
+        int ic = ics[c.type];
+        G.Glow(ax + aw / 2, ay + ah / 2, ah * 0.75, ic, 70);
+        if (s >= 0.5) {
+            for (int k = 0; k < 8; k = k + 1) {
+                double a = k * Math.PI / 8 + 0.2;
+                G.Line(ax + aw / 2, ay + ah / 2, ax + aw / 2 + Math.Cos(a) * aw * 0.45, ay + ah / 2 + Math.Sin(a) * ah * 0.45, G.A(ic, 0.08), 3 * s);
+                G.Line(ax + aw / 2, ay + ah / 2, ax + aw / 2 - Math.Cos(a) * aw * 0.45, ay + ah / 2 - Math.Sin(a) * ah * 0.45, G.A(ic, 0.08), 3 * s);
+            }
+        }
+        CaArt.IconAt(c.icon, ax + aw / 2, ay + ah / 2, 21 * s, ic);
+        G.RStroke(ax, ay, aw, ah, 6 * s, G.A(rc, 0.6), 1 * s);
+        // 名字
+        string nm = c.name + (up ? "+" : "");
+        double ns = Tr.Fit(nm, w - 34 * s, 15 * s, 7 * s);
+        G.TextC(x + w / 2 + 9 * s, y + 17 * s, nm, up ? 0xFF9AFFB8 : 0xFFFFF4E0, ns, true);
+        // 类型条
+        string tn = CType.Name(c.type);
+        double tfs = Tr.Fit(tn, w - 32 * s, 10 * s, 6 * s);
+        double tw = Math.Max(44 * s, G.Measure(tn, tfs) + 12 * s);
+        G.RRect(x + w / 2 - tw / 2, y + 86 * s, tw, 15 * s, 7 * s, G.Lerp(rc, 0xFF000000, 0.5));
+        G.TextC(x + w / 2, y + 93.5 * s, tn, G.Lerp(rc, 0xFFFFFFFF, 0.4), tfs, true);
+        // 描述（放不下就缩字）
+        if (s >= 0.45) {
+            string d = c.Desc(up);
+            // 文字区：类型条下方到稀有度宝石上方；逐级缩字直到放得下
+            double boxH = h - 106 * s - 13 * s;
+            double fs = 11.5;
+            while (fs > 6.5 && CaArt.LineCount(d, w - 18 * s, fs * s) * fs * 1.22 * s > boxH) { fs = fs - 0.5; }
+            CaArt.Wrap(x + 9 * s, y + 106 * s, w - 18 * s, d, up ? 0xFFD8FFE4 : 0xFFF4EAD8, fs * s, fs * 1.22 * s);
+        }
+        // 费用宝石
+        int cost = c.CostFor(up);
+        if (cost != -2) {
+            G.Circle(x + 14 * s, y + 15 * s + 1.5 * s, 14 * s, 0x90000000);
+            G.Circle(x + 14 * s, y + 14 * s, 13 * s, 0xFF1A3A5A);
+            G.Circle(x + 14 * s, y + 13 * s, 11 * s, up && cost < c.cost ? 0xFF3AB87A : 0xFF3A8AD8);
+            G.Glow(x + 11 * s, y + 9 * s, 8 * s, 0xFFFFFFFF, 90);
+            G.Ring(x + 14 * s, y + 14 * s, 13 * s, 0xFFB8E0FF, 1.2 * s);
+            G.TextC(x + 14 * s, y + 14 * s, cost == -1 ? "X" : Convert.ToString(cost), 0xFFFFFFFF, 16 * s, true);
+        }
+        // 稀有度宝石
+        if (c.rarity > 0 && c.rarity < 5) { G.Diamond(x + w / 2, y + h - 8 * s, 4.5 * s, rc); }
+        if (dim) { G.RRect(x, y, w, h, r, 0x90101018); }
+        if (hl >= 0.85) { G.RStroke(x - 2 * s, y - 2 * s, w + 4 * s, h + 4 * s, r + 2 * s, 0xFFFFD36A, 2.5 * s); }
+    }
+
+    public static int LineCount(string s, double maxW, double size) { return Tr.Wrap(s, maxW, size).Count; }
+
+    // 居中按语言换行（拉丁语按词、中日韩泰按字）
+    public static void Wrap(double x, double y, double maxW, string s, int col, double size, double lineH) {
+        List<string> lines = Tr.Wrap(s, maxW, size);
+        for (int i = 0; i < lines.Count; i = i + 1) { G.TextC(x + maxW / 2, y + i * lineH + size * 0.6, lines[i], col, size, false); }
+    }
+
+    public static HeroDef OwnerOf(int cardId) {
+        int o = Db.Card(cardId).owner;
+        return o >= 0 ? Db.Hero(o) : null;
+    }
+
+    public static void Back(double x, double y, double s, bool shadow) {
+        double w = CW * s; double h = CH * s; double r = 10 * s;
+        if (shadow) { G.Shadow(x + 2 * s, y + 6 * s, w, h, r, 12 * s, 0x90000000); }
+        G.RGrad(x, y, w, h, r, 0xFF2A2250, 0xFF120E26);
+        G.RStroke(x + 5 * s, y + 5 * s, w - 10 * s, h - 10 * s, 6 * s, 0xC0E8C45A, 1.5 * s);
+        G.RStroke(x + 10 * s, y + 10 * s, w - 20 * s, h - 20 * s, 4 * s, 0x60E8C45A, 1 * s);
+        double cx = x + w / 2; double cy = y + h / 2;
+        G.Glow(cx, cy, 40 * s, 0xFF8A7AFF, 90);
+        CaArt.StarShape(cx, cy, 22 * s, 0xFFE8C45A);
+        G.Circle(cx, cy, 6 * s, 0xFF2A2250);
+        for (int k = 0; k < 4; k = k + 1) {
+            double px = k % 2 == 0 ? x + 18 * s : x + w - 18 * s;
+            double py = k < 2 ? y + 18 * s : y + h - 18 * s;
+            G.Diamond(px, py, 4 * s, 0xA0E8C45A);
+        }
+        G.RStroke(x, y, w, h, r, 0x60000000, 1);
+    }
+
+    // ---------------------------------------------------------------- 图标
+    public static void StarShape(double cx, double cy, double r, int col) {
+        for (int k = 0; k < 5; k = k + 1) {
+            double a = -Math.PI / 2 + k * Math.PI * 2 / 5;
+            double tx = cx + Math.Cos(a) * r; double ty = cy + Math.Sin(a) * r;
+            G.Line(cx, cy, tx, ty, col, r * 0.34);
+            G.Line(cx + Math.Cos(a) * r * 0.5, cy + Math.Sin(a) * r * 0.5, tx, ty, col, r * 0.18);
+        }
+        G.Circle(cx, cy, r * 0.36, col);
+    }
+
+    public static void IconAt(int icon, double cx, double cy, double r, int col) {
+        int dark = G.Lerp(col, 0xFF000000, 0.55);
+        if (icon == Icon.Sword) {
+            G.Line(cx - r * 0.75, cy + r * 0.75, cx + r * 0.75, cy - r * 0.75, col, r * 0.22);
+            G.Line(cx + r * 0.45, cy - r * 0.75, cx + r * 0.75, cy - r * 0.75, col, r * 0.12);
+            G.Line(cx - r * 0.6, cy + r * 0.15, cx - r * 0.15, cy + r * 0.6, 0xFFD8A84A, r * 0.2);
+            G.Circle(cx - r * 0.8, cy + r * 0.8, r * 0.14, 0xFFD8A84A);
+        } else if (icon == Icon.Shield) {
+            G.RRect(cx - r * 0.7, cy - r * 0.8, r * 1.4, r * 1.0, r * 0.25, col);
+            G.Diamond(cx, cy + r * 0.2, r * 0.7, col);
+            G.RRect(cx - r * 0.45, cy - r * 0.56, r * 0.9, r * 0.6, r * 0.15, dark);
+            G.Rect(cx - r * 0.08, cy - r * 0.7, r * 0.16, r * 1.3, G.A(0xFFFFFFFF, 0.5));
+        } else if (icon == Icon.Flame) {
+            G.Circle(cx, cy + r * 0.3, r * 0.6, 0xFFFF5A1A);
+            G.Diamond(cx, cy - r * 0.25, r * 0.6, 0xFFFF5A1A);
+            G.Circle(cx, cy + r * 0.38, r * 0.38, 0xFFFFB04A);
+            G.Diamond(cx, cy + r * 0.05, r * 0.36, 0xFFFFB04A);
+            G.Circle(cx, cy + r * 0.45, r * 0.18, 0xFFFFF4C8);
+        } else if (icon == Icon.Star) {
+            CaArt.StarShape(cx, cy, r * 0.85, col);
+        } else if (icon == Icon.Leaf) {
+            G.Circle(cx - r * 0.2, cy - r * 0.1, r * 0.55, 0xFF6ACC5A);
+            G.Circle(cx + r * 0.2, cy + r * 0.1, r * 0.55, 0xFF6ACC5A);
+            G.Line(cx - r * 0.7, cy + r * 0.7, cx + r * 0.6, cy - r * 0.6, 0xFF2E6A2A, r * 0.12);
+        } else if (icon == Icon.Gear) {
+            for (int k = 0; k < 8; k = k + 1) {
+                double a = k * Math.PI / 4;
+                G.Line(cx + Math.Cos(a) * r * 0.5, cy + Math.Sin(a) * r * 0.5, cx + Math.Cos(a) * r * 0.9, cy + Math.Sin(a) * r * 0.9, col, r * 0.28);
+            }
+            G.Circle(cx, cy, r * 0.62, col);
+            G.Circle(cx, cy, r * 0.25, dark);
+        } else if (icon == Icon.Drop) {
+            G.Circle(cx, cy + r * 0.25, r * 0.55, 0xFFE03A5A);
+            G.Diamond(cx, cy - r * 0.2, r * 0.52, 0xFFE03A5A);
+            G.Circle(cx - r * 0.2, cy + r * 0.15, r * 0.14, 0xC0FFFFFF);
+        } else if (icon == Icon.Eye) {
+            G.RRect(cx - r * 0.9, cy - r * 0.45, r * 1.8, r * 0.9, r * 0.45, col);
+            G.Circle(cx, cy, r * 0.38, dark);
+            G.Circle(cx, cy, r * 0.18, 0xFF100810);
+            G.Circle(cx - r * 0.1, cy - r * 0.1, r * 0.08, 0xFFFFFFFF);
+        } else if (icon == Icon.Bolt) {
+            G.Line(cx + r * 0.3, cy - r * 0.9, cx - r * 0.25, cy, 0xFFFFE04A, r * 0.26);
+            G.Line(cx - r * 0.25, cy, cx + r * 0.25, cy, 0xFFFFE04A, r * 0.26);
+            G.Line(cx + r * 0.25, cy, cx - r * 0.3, cy + r * 0.9, 0xFFFFE04A, r * 0.26);
+        } else if (icon == Icon.Fist) {
+            G.RRect(cx - r * 0.6, cy - r * 0.45, r * 1.2, r * 0.95, r * 0.25, col);
+            for (int k = 0; k < 4; k = k + 1) { G.Line(cx - r * 0.45 + k * r * 0.3, cy - r * 0.45, cx - r * 0.45 + k * r * 0.3, cy - r * 0.05, dark, r * 0.06); }
+            G.RRect(cx - r * 0.45, cy + r * 0.45, r * 0.9, r * 0.45, r * 0.1, dark);
+        } else if (icon == Icon.Wind) {
+            for (int k = 0; k < 3; k = k + 1) {
+                double yy = cy - r * 0.5 + k * r * 0.5;
+                double ww = r * (1.5 - k * 0.3);
+                G.Line(cx - ww / 2, yy, cx + ww / 2, yy, col, r * 0.14);
+                G.Ring(cx + ww / 2, yy - r * 0.15, r * 0.15, col, r * 0.1);
+            }
+        } else if (icon == Icon.Fang) {
+            G.Line(cx - r * 0.5, cy - r * 0.7, cx - r * 0.2, cy + r * 0.7, col, r * 0.28);
+            G.Line(cx + r * 0.1, cy - r * 0.7, cx + r * 0.4, cy + r * 0.7, col, r * 0.28);
+            G.Line(cx - r * 0.75, cy - r * 0.7, cx + r * 0.75, cy - r * 0.7, dark, r * 0.12);
+        } else if (icon == Icon.Crown) {
+            G.Rect(cx - r * 0.75, cy + r * 0.1, r * 1.5, r * 0.45, 0xFFF0C85A);
+            G.Line(cx - r * 0.75, cy + r * 0.15, cx - r * 0.75, cy - r * 0.55, 0xFFF0C85A, r * 0.2);
+            G.Line(cx, cy + r * 0.15, cx, cy - r * 0.7, 0xFFF0C85A, r * 0.2);
+            G.Line(cx + r * 0.75, cy + r * 0.15, cx + r * 0.75, cy - r * 0.55, 0xFFF0C85A, r * 0.2);
+            G.Line(cx - r * 0.75, cy + r * 0.15, cx, cy - r * 0.1, 0xFFF0C85A, r * 0.16);
+            G.Line(cx + r * 0.75, cy + r * 0.15, cx, cy - r * 0.1, 0xFFF0C85A, r * 0.16);
+            G.Circle(cx, cy - r * 0.75, r * 0.13, 0xFFE03A5A);
+            G.Circle(cx, cy + r * 0.32, r * 0.12, 0xFF3A8AD8);
+        } else if (icon == Icon.Bubble) {
+            G.Circle(cx - r * 0.3, cy + r * 0.2, r * 0.45, 0xFF7AD05A);
+            G.Circle(cx + r * 0.35, cy - r * 0.25, r * 0.32, 0xFF9AE06A);
+            G.Circle(cx + r * 0.2, cy + r * 0.5, r * 0.2, 0xFF5AB04A);
+            G.Circle(cx - r * 0.42, cy + r * 0.05, r * 0.12, 0xC0FFFFFF);
+        } else if (icon == Icon.Moon) {
+            G.Circle(cx, cy, r * 0.75, col);
+            G.Circle(cx + r * 0.32, cy - r * 0.18, r * 0.62, G.Lerp(col, 0xFF000000, 0.75));
+        } else if (icon == Icon.Hammer) {
+            G.Line(cx - r * 0.55, cy + r * 0.75, cx + r * 0.2, cy - r * 0.1, 0xFFB08A5A, r * 0.2);
+            G.RRect(cx - r * 0.15, cy - r * 0.8, r * 0.9, r * 0.55, r * 0.1, col);
+            G.Rect(cx - r * 0.15, cy - r * 0.6, r * 0.9, r * 0.1, dark);
+        } else if (icon == Icon.Heart) {
+            G.Circle(cx - r * 0.36, cy - r * 0.18, r * 0.42, 0xFFE03A5A);
+            G.Circle(cx + r * 0.36, cy - r * 0.18, r * 0.42, 0xFFE03A5A);
+            G.Diamond(cx, cy + r * 0.12, r * 0.74, 0xFFE03A5A);
+            G.Circle(cx - r * 0.42, cy - r * 0.3, r * 0.12, 0xC0FFFFFF);
+        } else if (icon == Icon.Orb) {
+            G.Glow(cx, cy, r * 1.1, col, 120);
+            G.Circle(cx, cy, r * 0.6, col);
+            G.Circle(cx - r * 0.18, cy - r * 0.2, r * 0.2, 0xD0FFFFFF);
+            G.Ring(cx, cy, r * 0.82, G.A(col, 0.6), r * 0.08);
+        } else if (icon == Icon.Skull) {
+            G.Circle(cx, cy - r * 0.12, r * 0.6, 0xFFD8D0C0);
+            G.Rect(cx - r * 0.35, cy + r * 0.3, r * 0.7, r * 0.35, 0xFFD8D0C0);
+            G.Circle(cx - r * 0.24, cy - r * 0.12, r * 0.15, 0xFF1A1414);
+            G.Circle(cx + r * 0.24, cy - r * 0.12, r * 0.15, 0xFF1A1414);
+        } else if (icon == Icon.Clock) {
+            G.Circle(cx, cy, r * 0.75, col);
+            G.Circle(cx, cy, r * 0.6, dark);
+            G.Line(cx, cy, cx, cy - r * 0.45, col, r * 0.1);
+            G.Line(cx, cy, cx + r * 0.32, cy + r * 0.1, col, r * 0.1);
+        }
+    }
+
+    // 遗物：圆形徽章 + 图标
+    public static void Relic(int id, double cx, double cy, double r, bool locked) {
+        RelicDef d = Db.Relic(id);
+        int rim = d.rarity == 2 ? 0xFFFF8AE0 : (d.rarity == 1 ? 0xFFF0C85A : 0xFFC8D0DA);
+        G.Circle(cx + 1, cy + 3, r, 0x80000000);
+        G.Circle(cx, cy, r, locked ? 0xFF2A2630 : G.Lerp(d.color, 0xFF000000, 0.7));
+        G.Ring(cx, cy, r, locked ? 0xFF4A4650 : rim, Math.Max(1.2, r * 0.1));
+        if (locked) { G.TextC(cx, cy, "?", 0xFF6A6670, r * 1.1, true); return; }
+        CaArt.IconAt(d.icon, cx, cy, r * 0.68, d.color);
+    }
+
+    // 路线节点图标
+    public static void NodeIcon(int type, double cx, double cy, double r, double alpha) {
+        int[] col = new int[] { 0xFFC8483A, 0xFFE0A030, 0xFF6AA8E0, 0xFF5AC07A, 0xFFFF8A3A, 0xFFF0C85A, 0xFFB050E0 };
+        int c = col[type];
+        G.Circle(cx, cy + 3, r, G.A(0x90000000, alpha));
+        G.Circle(cx, cy, r, G.A(G.Lerp(c, 0xFF000000, 0.65), alpha));
+        G.Ring(cx, cy, r, G.A(c, alpha), Math.Max(1.5, r * 0.09));
+        int[] ic = new int[] { Icon.Sword, Icon.Skull, Icon.Eye, Icon.Heart, Icon.Flame, Icon.Crown, Icon.Crown };
+        if (type == 3) { Ui.Coin(cx, cy, r * 0.5); }
+        else { CaArt.IconAt(ic[type], cx, cy, r * 0.62, G.A(c, alpha) | 0xFF000000); }
+        if (alpha < 0.99) { G.Circle(cx, cy, r, G.A(0xFF0A0812, 1 - alpha)); }
+    }
+
+    // ---------------------------------------------------------------- 立绘
+    public static void Portrait(int hero, double x, double y, double w, double h, double t, double hurt, bool frame) {
+        HeroDef hd = Db.Hero(hero);
+        if (hero >= 7) { CaArt.Monster(hero, x, y, w, h, t, hurt, frame); return; }
+        double cx = x + w / 2;
+        G.RGrad(x, y, w, h, 12, G.Lerp(hd.color, 0xFF000000, 0.45), G.Lerp(hd.color, 0xFF000000, 0.85));
+        G.Glow(cx, y + h * 0.42, w * 0.6, hd.color2, 70);
+        double s = w / 160.0;
+        double bob = Math.Sin(t * 1.6 + hero) * 1.5 * s;
+        double hy = y + h * 0.42 + bob;      // 头中心
+        double hr = 26 * s;
+        int skin = hero == 4 ? 0xFFD8B898 : (hero == 1 ? 0xFFC8946A : 0xFFF0CCA4);
+        if (hurt > 0) { skin = G.Lerp(skin, 0xFFFF8080, hurt); }
+        // 身后头发
+        if (hero == 0) { G.RRect(cx - hr * 1.15, hy - hr * 0.6, hr * 2.3, hr * 2.6, hr * 0.8, 0xFFB8281E); }
+        if (hero == 6) { G.RRect(cx - hr * 1.1, hy - hr * 0.5, hr * 2.2, hr * 2.0, hr * 0.7, 0xFFE8E4DA); }
+        // 肩与衣
+        int cloth = hd.color;
+        double sy = y + h * 0.66 + bob * 0.5;
+        G.RRect(cx - w * 0.38, sy, w * 0.76, y + h - sy, 30 * s, G.Lerp(cloth, 0xFF000000, 0.25));
+        G.RRect(cx - w * 0.30, sy + 4 * s, w * 0.6, y + h - sy - 4 * s, 26 * s, cloth);
+        G.Rect(cx - 5 * s, sy + 4 * s, 10 * s, y + h - sy - 4 * s, G.Lerp(cloth, 0xFF000000, 0.3));
+        if (hero == 1) {
+            G.RRect(cx - w * 0.42, sy - 4 * s, w * 0.24, 26 * s, 10 * s, 0xFF6A6A72);
+            G.RRect(cx + w * 0.18, sy - 4 * s, w * 0.24, 26 * s, 10 * s, 0xFF6A6A72);
+        }
+        if (hero == 6) {
+            G.RRect(cx - w * 0.4, sy, w * 0.8, 16 * s, 8 * s, 0xFF6A2A8A);
+            G.Circle(cx, sy + 10 * s, 6 * s, 0xFFF0C85A);
+        }
+        // 脖子与头
+        G.Rect(cx - 7 * s, hy + hr * 0.6, 14 * s, 16 * s, G.Lerp(skin, 0xFF000000, 0.15));
+        G.Circle(cx, hy, hr, skin);
+        // 发型 / 头饰
+        if (hero == 0) {
+            CaArt.Sector(cx, hy - 2 * s, 0, hr * 1.08, 180, 360, 0xFFD8352A);
+            G.Rect(cx - hr, hy - hr * 0.45, hr * 2, 5 * s, 0xFFFFC04A);
+        } else if (hero == 1) {
+            CaArt.Sector(cx, hy - 4 * s, 0, hr * 1.02, 200, 340, 0xFF5A5A62);
+            G.RRect(cx - hr * 0.7, hy + hr * 0.25, hr * 1.4, hr * 0.9, hr * 0.4, 0xFFB8B4AA);
+            G.Rect(cx - hr * 0.6, hy - hr * 0.35, hr * 0.45, 4 * s, 0xFF8A8478);
+            G.Rect(cx + hr * 0.15, hy - hr * 0.35, hr * 0.45, 4 * s, 0xFF8A8478);
+        } else if (hero == 2) {
+            CaArt.Sector(cx, hy, hr * 0.8, hr * 1.25, 160, 380, 0xFF3A2E6A);
+            CaArt.Sector(cx, hy - 2 * s, 0, hr * 1.05, 180, 360, 0xFF3A2E6A);
+            G.RRect(cx - hr, hy + hr * 0.1, hr * 2, hr * 0.85, hr * 0.3, 0xFF2A2240);
+        } else if (hero == 3) {
+            CaArt.Sector(cx, hy - 3 * s, 0, hr * 1.08, 170, 370, 0xFF2A5A9A);
+            CaArt.StarShape(cx + hr * 0.6, hy - hr * 0.6, 7 * s, 0xFFFFE08A);
+        } else if (hero == 4) {
+            CaArt.Sector(cx, hy, hr * 0.85, hr * 1.3, 150, 390, 0xFF3A6A3A);
+            CaArt.Sector(cx, hy - 2 * s, 0, hr * 1.1, 180, 360, 0xFF3A6A3A);
+            G.Rect(cx - hr * 0.8, hy - hr * 0.2, 4 * s, hr * 1.1, 0xFFE8E4DA);
+            G.Rect(cx + hr * 0.8 - 4 * s, hy - hr * 0.2, 4 * s, hr * 1.1, 0xFFE8E4DA);
+            G.Circle(cx - hr * 0.5, hy - hr * 1.05, 6 * s, 0xFF6ACC5A);
+            G.Circle(cx + hr * 0.3, hy - hr * 1.15, 5 * s, 0xFF8AE07A);
+            G.Line(cx - hr * 0.4, hy + hr * 0.35, cx - hr * 0.15, hy + hr * 0.4, 0x50000000, 1.2 * s);
+        } else if (hero == 5) {
+            CaArt.Sector(cx, hy - 3 * s, 0, hr * 1.06, 185, 355, 0xFFD87A2A);
+            G.Circle(cx - hr * 0.7, hy - hr * 0.85, 6 * s, 0xFFD87A2A);
+            G.Circle(cx + hr * 0.75, hy - hr * 0.8, 5 * s, 0xFFD87A2A);
+            G.Rect(cx - hr, hy - hr * 0.55, hr * 2, 5 * s, 0xFF5A3A1E);
+            G.Ring(cx - hr * 0.38, hy - hr * 0.55, 7 * s, 0xFFB8C8D0, 3 * s);
+            G.Ring(cx + hr * 0.38, hy - hr * 0.55, 7 * s, 0xFFB8C8D0, 3 * s);
+            G.Circle(cx - hr * 0.38, hy - hr * 0.55, 4.5 * s, 0xA08EE0FF);
+            G.Circle(cx + hr * 0.38, hy - hr * 0.55, 4.5 * s, 0xA08EE0FF);
+        } else if (hero == 6) {
+            CaArt.Sector(cx, hy - 3 * s, 0, hr * 1.06, 180, 360, 0xFFE8E4DA);
+            CaArt.IconAt(Icon.Crown, cx, hy - hr * 1.05, 16 * s, 0xFFF0C85A);
+        }
+        // 眼
+        double ey = hy + hr * 0.02;
+        int eye = hero == 3 ? 0xFF4AD8FF : (hero == 6 ? 0xFFF0C85A : 0xFF2A1A14);
+        if (hero == 2) { eye = 0xFFC8B8FF; }
+        double look = Math.Sin(t * 0.5 + hero) * 1.2 * s;
+        G.RRect(cx - hr * 0.48 + look, ey - 2.5 * s, 7 * s, 5 * s, 2.5 * s, eye);
+        G.RRect(cx + hr * 0.2 + look, ey - 2.5 * s, 7 * s, 5 * s, 2.5 * s, eye);
+        if (hero == 3) { G.Glow(cx, ey, hr * 0.9, 0xFF4AD8FF, 50); }
+        if (hero != 2 && hero != 1) { G.Line(cx - 4 * s, hy + hr * 0.5, cx + 4 * s, hy + hr * 0.5, 0x80602A20, 1.6 * s); }
+        if (frame) {
+            G.RStroke(x, y, w, h, 12, hd.color2, 2.5);
+            G.RStroke(x + 4, y + 4, w - 8, h - 8, 9, G.A(hd.color2, 0.3), 1);
+        }
+    }
+
+    // 非人形对手：巨像 / 女巫 / 沙蝎 / 哨卫 / 木人
+    static void Monster(int id, double x, double y, double w, double h, double t, double hurt, bool frame) {
+        HeroDef hd = Db.Hero(id);
+        double cx = x + w / 2; double s = w / 160.0;
+        G.RGrad(x, y, w, h, 12, G.Lerp(hd.color, 0xFF000000, 0.45), G.Lerp(hd.color, 0xFF000000, 0.88));
+        G.Glow(cx, y + h * 0.45, w * 0.6, hd.color2, 70);
+        double bob = Math.Sin(t * 1.4 + id) * 2 * s;
+        double cy = y + h * 0.5 + bob;
+        int body = hurt > 0 ? G.Lerp(hd.color, 0xFFFF8080, hurt) : hd.color;
+        int dark = G.Lerp(body, 0xFF000000, 0.4);
+        if (id == 7) {
+            G.RRect(cx - 52 * s, cy - 4 * s, 104 * s, 80 * s, 14 * s, dark);
+            G.RRect(cx - 40 * s, cy - 10 * s, 80 * s, 70 * s, 12 * s, body);
+            G.RRect(cx - 26 * s, cy - 56 * s, 52 * s, 44 * s, 10 * s, body);
+            G.Rect(cx - 18 * s, cy - 40 * s, 36 * s, 7 * s, 0xFFFFB04A);
+            G.Glow(cx, cy - 36 * s, 26 * s, 0xFFFFB04A, 120);
+            G.Line(cx - 30 * s, cy + 10 * s, cx - 10 * s, cy + 30 * s, 0x60000000, 2 * s);
+            G.Line(cx + 22 * s, cy, cx + 6 * s, cy + 24 * s, 0x60000000, 2 * s);
+            G.Circle(cx, cy + 18 * s, 8 * s, 0xFFFFB04A);
+        } else if (id == 8) {
+            G.RRect(cx - 40 * s, cy + 8 * s, 80 * s, 70 * s, 26 * s, dark);
+            CaArt.Sector(cx, cy - 18 * s, 0, 34 * s, 160, 380, body);
+            G.Circle(cx, cy - 16 * s, 20 * s, hurt > 0 ? 0xFFFFC8C8 : 0xFFE8DCF0);
+            G.Circle(cx + 6 * s, cy - 22 * s, 17 * s, G.Lerp(body, 0xFF000000, 0.2));
+            G.Circle(cx - 8 * s, cy - 15 * s, 2.5 * s, 0xFFB8F0FF);
+            G.Circle(cx + 4 * s, cy - 15 * s, 2.5 * s, 0xFFB8F0FF);
+            G.Glow(cx + 34 * s, cy + 18 * s, 24 * s, 0xFFE0C8FF, 140);
+            G.Circle(cx + 34 * s, cy + 18 * s, 14 * s, 0xFFE8E0FF);
+            G.Circle(cx + 40 * s, cy + 13 * s, 12 * s, G.Lerp(hd.color, 0xFF000000, 0.6));
+        } else if (id == 9) {
+            for (int k = 0; k < 3; k = k + 1) {
+                G.Line(cx - 20 * s, cy + 20 * s + k * 9 * s, cx - 50 * s, cy + 34 * s + k * 10 * s, dark, 4 * s);
+                G.Line(cx + 20 * s, cy + 20 * s + k * 9 * s, cx + 50 * s, cy + 34 * s + k * 10 * s, dark, 4 * s);
+            }
+            G.RRect(cx - 30 * s, cy + 4 * s, 60 * s, 44 * s, 20 * s, body);
+            double tw = Math.Sin(t * 2) * 6 * s;
+            G.Line(cx, cy + 6 * s, cx + 10 * s, cy - 30 * s, body, 9 * s);
+            G.Line(cx + 10 * s, cy - 30 * s, cx - 6 * s + tw, cy - 52 * s, body, 8 * s);
+            G.Circle(cx - 6 * s + tw, cy - 54 * s, 6 * s, 0xFF8AE07A);
+            G.Circle(cx - 10 * s, cy + 18 * s, 3 * s, 0xFFFFE04A);
+            G.Circle(cx + 10 * s, cy + 18 * s, 3 * s, 0xFFFFE04A);
+            G.Circle(cx - 40 * s, cy + 8 * s, 10 * s, dark); G.Circle(cx + 40 * s, cy + 8 * s, 10 * s, dark);
+        } else if (id == 10) {
+            G.RRect(cx - 36 * s, cy - 6 * s, 72 * s, 70 * s, 8 * s, dark);
+            G.RRect(cx - 30 * s, cy - 2 * s, 60 * s, 62 * s, 8 * s, body);
+            G.RRect(cx - 24 * s, cy - 48 * s, 48 * s, 36 * s, 6 * s, body);
+            double sc = Math.Sin(t * 3) * 12 * s;
+            G.Rect(cx - 18 * s, cy - 36 * s, 36 * s, 8 * s, 0xFF101418);
+            G.Circle(cx + sc, cy - 32 * s, 4 * s, 0xFFFF4A3A);
+            G.Glow(cx + sc, cy - 32 * s, 12 * s, 0xFFFF4A3A, 160);
+            G.Line(cx, cy - 48 * s, cx, cy - 60 * s, 0xFFB8C8D0, 2 * s);
+            G.Circle(cx, cy - 62 * s, 3 * s, 0xFFFFE04A);
+            CaArt.IconAt(Icon.Gear, cx, cy + 26 * s, 14 * s, 0xFFFFC04A);
+        } else {
+            G.Rect(cx - 6 * s, cy + 20 * s, 12 * s, 60 * s, 0xFF5A4028);
+            G.RRect(cx - 26 * s, cy - 14 * s, 52 * s, 44 * s, 12 * s, body);
+            G.Circle(cx, cy - 34 * s, 20 * s, body);
+            G.Line(cx - 26 * s, cy - 4 * s, cx - 46 * s, cy - 10 * s, dark, 6 * s);
+            G.Line(cx + 26 * s, cy - 4 * s, cx + 46 * s, cy - 10 * s, dark, 6 * s);
+            G.Ring(cx, cy - 34 * s, 10 * s, 0xFFE03A3A, 3 * s);
+            G.Line(cx - 12 * s, cy + 4 * s, cx + 8 * s, cy + 14 * s, 0x60000000, 2 * s);
+        }
+        if (frame) {
+            G.RStroke(x, y, w, h, 12, hd.color2, 2.5);
+            G.RStroke(x + 4, y + 4, w - 8, h - 8, 9, G.A(hd.color2, 0.3), 1);
+        }
+    }
+
+    // 扇形：入参角度 0 = 右、顺时针（y 向下）；底层 FillSector 以 12 点为 0，这里统一换算并拆开跨 360 的区间
+    public static void Sector(double cx, double cy, double rIn, double rOut, int a0, int a1, int col) {
+        a0 = a0 + 90; a1 = a1 + 90;
+        while (a0 < 0) { a0 = a0 + 360; a1 = a1 + 360; }
+        while (a0 >= 360) { a0 = a0 - 360; a1 = a1 - 360; }
+        if (a1 <= 359) { G.Arc(cx, cy, rIn, rOut, a0, a1, col); return; }
+        G.Arc(cx, cy, rIn, rOut, a0, 359, col);
+        if (a1 - 360 > 0) { G.Arc(cx, cy, rIn, rOut, 0, a1 - 360, col); }
+    }
+
+    // 状态徽记
+    public static double Badge(double x, double cy, string label, int value, int col) {
+        string s = label + " " + Convert.ToString(value);
+        double w = G.Measure(s, 13) + 18;
+        G.RRect(x, cy - 12, w, 24, 12, G.A(col, 0.3));
+        G.RStroke(x, cy - 12, w, 24, 12, col, 1.2);
+        G.TextC(x + w / 2, cy, s, 0xFFFFF4E8, 13, true);
+        return w + 6;
+    }
+}

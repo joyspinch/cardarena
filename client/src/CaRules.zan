@@ -1,0 +1,452 @@
+using System;
+using System.Collections.Generic;
+using Kit;
+
+// 星砂竞技场 · 战斗规则：斗士状态、回合、卡牌效果执行器、遗物钩子、AI（估值 + 前瞻）。纯逻辑。
+
+public class Fighter {
+    public int hero; public string name;
+    public int hp; public int maxHp; public int block; public int energy; public int maxEnergy = 3;
+    public int str; public int dex; public int burn; public int poison; public int weakT; public int vuln; public int thorns; public int thornsPerm;
+    public List<int> deck; public List<int> hand; public List<int> discard; public List<int> exhausted; public List<int> relics;
+    public int played; public int attacks; public int secrets; public int secretsTotal; public int turns;
+    public int energyNext; public int drawNext;
+    public int powStr; public int powBlock; public int powPoison; public int powDraw; public int powTurret; public int keepBlock; public int powComboBlock;
+    public int powBurn; public int powEnergy; public int powArcane; public int powBlade;
+    public bool elite; public bool boss; public bool lampUsed; public int blockThisTurn;
+    public int handSize = 5;
+    public double dpe = -1;   // 牌组平均每点能量的伤害（AI 估算威胁用）
+    public double DmgPerEnergy() {
+        if (this.dpe >= 0) { return this.dpe; }
+        double dmg = 0; double cost = 0;
+        List<int> all = new List<int>();
+        for (int i = 0; i < this.deck.Count; i = i + 1) { all.Add(this.deck[i]); }
+        for (int i = 0; i < this.hand.Count; i = i + 1) { all.Add(this.hand[i]); }
+        for (int i = 0; i < this.discard.Count; i = i + 1) { all.Add(this.discard[i]); }
+        for (int i = 0; i < all.Count; i = i + 1) {
+            CardDef d = Db.Of(all[i]);
+            int[] ops = d.OpsFor((all[i] & 1) == 1);
+            int c = d.CostFor((all[i] & 1) == 1);
+            cost = cost + (c < 0 ? (c == -1 ? 2 : 0) : c) + 0.3;
+            int hits = CardDef.Has(ops, Op.Hits) ? CardDef.Val(ops, Op.Hits) : 1;
+            dmg = dmg + CardDef.Val(ops, Op.Dmg) * hits + CardDef.Val(ops, Op.Poison) * 1.5 + CardDef.Val(ops, Op.Burn) * 1.3;
+        }
+        this.dpe = cost > 0 ? dmg / cost : 3;
+        return this.dpe;
+    }
+
+    public Fighter(int hero, int hp, List<int> codes) {
+        this.hero = hero; this.name = Db.Hero(hero).name;
+        this.maxHp = hp; this.hp = hp;
+        this.deck = new List<int>(); this.hand = new List<int>(); this.discard = new List<int>(); this.exhausted = new List<int>(); this.relics = new List<int>();
+        for (int i = 0; i < codes.Count; i = i + 1) { this.deck.Add(codes[i]); }
+        if (hero == 3) { this.maxEnergy = 4; }
+    }
+    public bool Has(int relic) { return this.relics.Contains(relic); }
+
+    static List<int> Copy(List<int> l) { List<int> r = new List<int>(); for (int i = 0; i < l.Count; i = i + 1) { r.Add(l[i]); } return r; }
+    public Fighter Clone() {
+        Fighter c = new Fighter(this.hero, this.maxHp, new List<int>());
+        c.hp = this.hp; c.block = this.block; c.energy = this.energy; c.maxEnergy = this.maxEnergy;
+        c.str = this.str; c.dex = this.dex; c.burn = this.burn; c.poison = this.poison; c.weakT = this.weakT; c.vuln = this.vuln;
+        c.thorns = this.thorns; c.thornsPerm = this.thornsPerm;
+        c.deck = Fighter.Copy(this.deck); c.hand = Fighter.Copy(this.hand); c.discard = Fighter.Copy(this.discard);
+        c.exhausted = Fighter.Copy(this.exhausted); c.relics = this.relics;
+        c.played = this.played; c.attacks = this.attacks; c.secrets = this.secrets; c.secretsTotal = this.secretsTotal; c.turns = this.turns;
+        c.energyNext = this.energyNext; c.drawNext = this.drawNext;
+        c.powStr = this.powStr; c.powBlock = this.powBlock; c.powPoison = this.powPoison; c.powDraw = this.powDraw; c.powTurret = this.powTurret;
+        c.keepBlock = this.keepBlock; c.powComboBlock = this.powComboBlock; c.powBurn = this.powBurn; c.powEnergy = this.powEnergy;
+        c.powArcane = this.powArcane; c.powBlade = this.powBlade;
+        c.elite = this.elite; c.boss = this.boss; c.lampUsed = this.lampUsed; c.blockThisTurn = this.blockThisTurn; c.dpe = this.dpe; c.handSize = this.handSize;
+        return c;
+    }
+}
+
+public class BEv {
+    public const int Damage = 0; public const int Block = 1; public const int Heal = 2; public const int Status = 3; public const int Draw = 4;
+    public const int Burn = 5; public const int Thorns = 6; public const int Energy = 7; public const int Shuffle = 8; public const int Passive = 9;
+    public const int Poison = 10; public const int Relic = 11; public const int Turret = 12;
+    public int kind; public int side; public int value; public int blocked; public string text;
+}
+
+public class Battle {
+    public Fighter[] f;
+    public int turn; public int round; public int winner = -1;
+    public KRng rng;
+    public List<BEv> evs;
+    public bool sim;   // 模拟（AI 前瞻）时不记统计
+    // 统计（成就用）
+    public int dmgDealt; public int dmgTaken; public int cardsPlayed; public int maxHit; public int maxBlockTurn; public int maxPlaysTurn;
+    public int maxPoison; public int maxBurn;
+
+    public Battle(Fighter a, Fighter b, int seed) {
+        this.f = new Fighter[] { a, b };
+        this.rng = new KRng(seed);
+        this.evs = new List<BEv>();
+        if (seed != 0) { this.Shuffle(a.deck); this.Shuffle(b.deck); }
+    }
+    public Battle Clone() {
+        Battle c = new Battle(this.f[0].Clone(), this.f[1].Clone(), 0);
+        c.rng = new KRng(this.rng.state);
+        c.turn = this.turn; c.round = this.round; c.winner = this.winner; c.sim = true;
+        return c;
+    }
+    void Shuffle(List<int> l) {
+        for (int i = l.Count - 1; i > 0; i = i - 1) { int j = this.rng.Range(i + 1); int t = l[i]; l[i] = l[j]; l[j] = t; }
+    }
+    BEv Ev(int kind, int side, int value) {
+        BEv e = new BEv(); e.kind = kind; e.side = side; e.value = value;
+        if (!this.sim) { this.evs.Add(e); }
+        return e;
+    }
+    void RelicEv(int side, string text) { BEv e = this.Ev(BEv.Relic, side, 0); e.text = text; }
+
+    // ------------------------------------------------------------------ 基础动作
+    public void Draw(int side, int n) {
+        Fighter p = this.f[side];
+        for (int i = 0; i < n; i = i + 1) {
+            if (p.hand.Count >= 10) { return; }
+            if (p.deck.Count == 0) {
+                if (p.discard.Count == 0) { return; }
+                for (int k = 0; k < p.discard.Count; k = k + 1) { p.deck.Add(p.discard[k]); }
+                p.discard.Clear();
+                this.Shuffle(p.deck);
+                this.Ev(BEv.Shuffle, side, 0);
+            }
+            int code = p.deck[p.deck.Count - 1];
+            p.deck.RemoveAt(p.deck.Count - 1);
+            p.hand.Add(code);
+            this.Ev(BEv.Draw, side, 1);
+            int[] ops = Db.Of(code).OpsFor((code & 1) == 1);
+            int de = CardDef.Val(ops, Op.DrawnEnergy);
+            if (de > 0) { p.energy = p.energy + de; this.Ev(BEv.Energy, side, de); }
+            int dd = CardDef.Val(ops, Op.DrawnDraw);
+            if (dd > 0) { this.Draw(side, dd); }
+        }
+    }
+    void AddToHand(int side, int code) {
+        Fighter p = this.f[side];
+        if (p.hand.Count < 10) { p.hand.Add(code); } else { p.discard.Add(code); }
+    }
+    public void GainBlock(int side, int v) {
+        if (v <= 0) { return; }
+        Fighter p = this.f[side];
+        p.block = p.block + v;
+        p.blockThisTurn = p.blockThisTurn + v;
+        if (side == 0 && !this.sim && p.blockThisTurn > this.maxBlockTurn) { this.maxBlockTurn = p.blockThisTurn; }
+        this.Ev(BEv.Block, side, v);
+    }
+    void HealSide(int side, int v) {
+        Fighter p = this.f[side];
+        int h = Math.Min(v, p.maxHp - p.hp);
+        if (h <= 0) { return; }
+        p.hp = p.hp + h;
+        this.Ev(BEv.Heal, side, h);
+    }
+    // 直接失去生命（无视护甲）
+    void LoseHp(int side, int v, int kind) {
+        if (v <= 0) { return; }
+        Fighter p = this.f[side];
+        p.hp = p.hp - v;
+        this.Ev(kind, side, v);
+        if (side == 1 && !this.sim) { this.dmgDealt = this.dmgDealt + v; }
+        if (side == 0 && !this.sim) { this.dmgTaken = this.dmgTaken + v; }
+        this.CheckLamp(side);
+        this.CheckEnd();
+    }
+    // 非攻击伤害（先打护甲）
+    void Strike(int side, int v, int kind) {
+        Fighter d = this.f[side];
+        int ab = Math.Min(d.block, v);
+        d.block = d.block - ab;
+        int left = v - ab;
+        d.hp = d.hp - left;
+        BEv e = this.Ev(kind, side, left); e.blocked = ab;
+        if (side == 1 && !this.sim) { this.dmgDealt = this.dmgDealt + left; }
+        this.CheckLamp(side);
+        this.CheckEnd();
+    }
+    void CheckLamp(int side) {
+        Fighter p = this.f[side];
+        if (p.Has(R.NightLamp) && !p.lampUsed && p.hp > 0 && p.hp * 2 < p.maxHp) {
+            p.lampUsed = true; p.str = p.str + 2; p.block = p.block + 10;
+            this.RelicEv(side, Tr.F("bev.str_block", "{0} 力量+{1} 护甲+{2}", Db.Relic(R.NightLamp).name, "2", "10"));
+        }
+    }
+
+    // ------------------------------------------------------------------ 战斗开始 / 回合
+    public void Begin() {
+        this.StartTurn(0);
+        Fighter p = this.f[0]; Fighter o = this.f[1];
+        if (p.Has(R.Hourglass)) { this.GainBlock(0, 8); this.RelicEv(0, Db.Relic(R.Hourglass).name); }
+        if (p.Has(R.Banner)) { p.str = p.str + 1; this.RelicEv(0, Tr.F("bev.str", "{0} 力量+{1}", Db.Relic(R.Banner).name, "1")); }
+        if (p.Has(R.StarVial)) { p.energy = p.energy + 1; this.RelicEv(0, Tr.F("bev.energy", "{0} 能量+{1}", Db.Relic(R.StarVial).name, "1")); }
+        if (p.Has(R.Tinder)) { o.burn = o.burn + 3; this.RelicEv(1, Tr.F("bev.burn", "{0} 灼烧+{1}", Db.Relic(R.Tinder).name, "3")); }
+        if (p.Has(R.Venom)) { o.poison = o.poison + 4; this.RelicEv(1, Tr.F("bev.poison", "{0} 中毒+{1}", Db.Relic(R.Venom).name, "4")); }
+        if (p.Has(R.Frost)) { o.weakT = o.weakT + 2; this.RelicEv(1, Tr.F("bev.weak", "{0} 虚弱 {1}", Db.Relic(R.Frost).name, "2")); }
+        if (p.Has(R.Spikes)) { p.thornsPerm = p.thornsPerm + 3; this.RelicEv(0, Tr.F("bev.thorns", "{0} 荆棘+{1}", Db.Relic(R.Spikes).name, "3")); }
+        if (p.Has(R.Medal) && (o.elite || o.boss)) { p.str = p.str + 2; this.RelicEv(0, Tr.F("bev.str", "{0} 力量+{1}", Db.Relic(R.Medal).name, "2")); }
+        if (p.Has(R.CrownShard)) { p.weakT = p.weakT + 1; }
+    }
+
+    public void StartTurn(int side) {
+        this.turn = side;
+        if (side == 0) { this.round = this.round + 1; }
+        Fighter p = this.f[side]; Fighter o = this.f[1 - side];
+        p.turns = p.turns + 1;
+        if (p.hero == 7) { p.block = p.block / 2; } else if (p.keepBlock == 0) { p.block = 0; }
+        p.thorns = 0; p.blockThisTurn = 0;
+        p.played = 0; p.attacks = 0; p.secrets = 0;
+        p.energy = p.maxEnergy + p.energyNext + p.powEnergy;
+        p.energyNext = 0;
+        if (p.Has(R.TimeSand) && p.turns % 3 == 0) { p.energy = p.energy + 2; this.RelicEv(side, Tr.F("bev.energy", "{0} 能量+{1}", Db.Relic(R.TimeSand).name, "2")); }
+        if (p.hero == 1) { this.GainBlock(side, 4); }
+        if (p.hero == 6 && p.turns % 2 == 0) { p.str = p.str + 1; BEv e = this.Ev(BEv.Passive, side, 1); e.text = Tr.F("bev.str", "{0} 力量+{1}", Db.Hero(6).passive, "1"); }
+        if (p.hero == 8) { o.poison = o.poison + 1; BEv e = this.Ev(BEv.Passive, 1 - side, 1); e.text = Tr.F("bev.poison", "{0} 中毒+{1}", Db.Hero(8).passive, "1"); }
+        if (p.hero == 10 && p.turns == 1) { this.GainBlock(side, 12); }
+        if (p.Has(R.Compass) && p.block == 0) { this.GainBlock(side, 4); }
+        if (p.Has(R.MoltenCore)) { this.LoseHp(side, 1, BEv.Damage); }
+        if (p.powStr > 0) { p.str = p.str + p.powStr; }
+        if (p.powBlock > 0) { this.GainBlock(side, p.powBlock); }
+        if (p.powPoison > 0) { o.poison = o.poison + p.powPoison; }
+        if (p.powBurn > 0) { o.burn = o.burn + p.powBurn; }
+        if (p.powTurret > 0) { this.Strike(1 - side, p.powTurret, BEv.Turret); if (this.winner >= 0) { return; } }
+        for (int i = 0; i < p.powBlade; i = i + 1) { this.AddToHand(side, Db.Blade * 2); }
+        if (p.burn > 0) {
+            int d = p.burn + (o.Has(R.Seal) ? 1 : 0);
+            p.burn = p.burn - 1;
+            this.LoseHp(side, d, BEv.Burn);
+            if (this.winner >= 0) { return; }
+        }
+        if (p.poison > 0) {
+            int d = p.poison + (o.Has(R.AlchPot) ? 1 : 0);
+            p.poison = p.poison - 1;
+            this.LoseHp(side, d, BEv.Poison);
+            if (this.winner >= 0) { return; }
+        }
+        int n = p.handSize + p.drawNext + p.powDraw + (p.Has(R.StarChart) ? 1 : 0);
+        if (side == 1 && p.turns == 1 && o.Has(R.Calm)) { n = n - 2; }
+        p.drawNext = 0;
+        this.Draw(side, n);
+    }
+
+    public void EndTurn() {
+        int side = this.turn;
+        Fighter p = this.f[side];
+        List<int> keep = new List<int>();
+        for (int i = 0; i < p.hand.Count; i = i + 1) {
+            int code = p.hand[i];
+            int[] ops = Db.Of(code).OpsFor((code & 1) == 1);
+            int hurt = CardDef.Val(ops, Op.EndTurnHurt);
+            if (hurt > 0) { this.LoseHp(side, hurt, BEv.Damage); }
+            if (CardDef.Has(ops, Op.Retain)) { keep.Add(code); } else { p.discard.Add(code); }
+        }
+        p.hand = keep;
+        if (this.winner >= 0) { return; }
+        if (p.Has(R.Boomerang) && p.hand.Count == 0) { this.GainBlock(side, 6); }
+        if (p.hero == 4) { this.HealSide(side, 2); }
+        if (p.Has(R.MossCloak)) { this.HealSide(side, 1); }
+        if (p.weakT > 0) { p.weakT = p.weakT - 1; }
+        if (p.vuln > 0) { p.vuln = p.vuln - 1; }
+        if (this.winner < 0) { this.StartTurn(1 - side); }
+    }
+
+    public int CostOf(int side, int code) {
+        int c = Db.Of(code).CostFor((code & 1) == 1);
+        return c;
+    }
+    public bool CanPlay(int side, int handIdx) {
+        Fighter p = this.f[side];
+        if (handIdx < 0 || handIdx >= p.hand.Count || this.winner >= 0 || this.turn != side) { return false; }
+        int c = this.CostOf(side, p.hand[handIdx]);
+        if (c == -2) { return false; }
+        if (c == -1) { return p.energy >= 1; }
+        return c <= p.energy;
+    }
+
+    public int HitDamage(int side, int baseDmg) {
+        Fighter a = this.f[side]; Fighter d = this.f[1 - side];
+        int dmg = baseDmg + a.str;
+        if (a.weakT > 0) { dmg = dmg * 3 / 4; }
+        if (d.vuln > 0) { dmg = dmg * 3 / 2; }
+        if (dmg < 0) { dmg = 0; }
+        return dmg;
+    }
+
+    void Attack(int side, int base0) {
+        Fighter a = this.f[side]; Fighter d = this.f[1 - side];
+        int dmg = this.HitDamage(side, base0);
+        int absorbed = Math.Min(d.block, dmg);
+        d.block = d.block - absorbed;
+        int left = dmg - absorbed;
+        d.hp = d.hp - left;
+        BEv e = this.Ev(BEv.Damage, 1 - side, left);
+        e.blocked = absorbed;
+        if (!this.sim) {
+            if (side == 0) { this.dmgDealt = this.dmgDealt + left; if (dmg > this.maxHit) { this.maxHit = dmg; } } else { this.dmgTaken = this.dmgTaken + left; }
+        }
+        if (side == 0 && a.Has(R.Maul) && dmg >= 12) { d.vuln = d.vuln + 1; }
+        if (a.hero == 9) { d.poison = d.poison + 1; }
+        this.CheckLamp(1 - side);
+        int th = d.thorns + d.thornsPerm;
+        if (th > 0 && d.hp > 0) { a.hp = a.hp - th; this.Ev(BEv.Thorns, side, th); this.CheckLamp(side); }
+        if (d.Has(R.Shard) && left > 0 && d.hp > 0) { a.hp = a.hp - 3; this.Ev(BEv.Thorns, side, 3); }
+        this.CheckEnd();
+    }
+
+    public void Play(int side, int handIdx) {
+        Fighter p = this.f[side];
+        Fighter o = this.f[1 - side];
+        int code = p.hand[handIdx];
+        bool up = (code & 1) == 1;
+        CardDef c = Db.Of(code);
+        int cost = c.CostFor(up);
+        int x = 0;
+        if (cost == -1) { x = p.energy; p.energy = 0; } else { p.energy = p.energy - cost; }
+        p.hand.RemoveAt(handIdx);
+        p.played = p.played + 1;
+        if (side == 0 && !this.sim) { this.cardsPlayed = this.cardsPlayed + 1; if (p.played > this.maxPlaysTurn) { this.maxPlaysTurn = p.played; } }
+        bool firstAttack = c.type == CType.Attack && p.attacks == 0;
+        int hits = 1; int bonus = 0;
+        if (firstAttack && p.Has(R.TwinPen)) { bonus = bonus + 3; }
+        int[] ops = c.OpsFor(up);
+        for (int i = 0; i + 1 < ops.Length; i = i + 2) {
+            int op = ops[i]; int v = ops[i + 1];
+            if (op == Op.Hits) { hits = v; }
+            else if (op == Op.HitsSecrets) { hits = p.secrets + 1; }
+            else if (op == Op.XHits) { hits = x + v; }
+            else if (op == Op.Combo) { bonus = bonus + v * (p.played - 1); }
+            else if (op == Op.DmgMissing) { bonus = bonus + (p.maxHp - p.hp) / v; }
+            else if (op == Op.DmgPoisoned) { if (o.poison > 0) { bonus = bonus + v; } }
+            else if (op == Op.Dmg) { for (int k = 0; k < hits && this.winner < 0; k = k + 1) { this.Attack(side, v + bonus); } }
+            else if (op == Op.DmgBlock) { this.Attack(side, p.block * v / 2); }
+            else if (op == Op.Block) { this.GainBlock(side, v + p.dex); }
+            else if (op == Op.BlockPerHand) { this.GainBlock(side, v * p.hand.Count + p.dex); }
+            else if (op == Op.Draw) { this.Draw(side, v); }
+            else if (op == Op.Energy) { p.energy = p.energy + v; this.Ev(BEv.Energy, side, v); }
+            else if (op == Op.Heal) { this.HealSide(side, v); }
+            else if (op == Op.Burn) { o.burn = o.burn + v; this.Status(1 - side, Tr.F("st.burn", "灼烧 +{0}", Convert.ToString(v))); }
+            else if (op == Op.Poison) { o.poison = o.poison + v; this.Status(1 - side, Tr.F("st.poison", "中毒 +{0}", Convert.ToString(v))); }
+            else if (op == Op.Weak) { o.weakT = o.weakT + v; this.Status(1 - side, Tr.F("st.weak", "虚弱 {0}", Convert.ToString(v))); }
+            else if (op == Op.Vuln) { o.vuln = o.vuln + v; this.Status(1 - side, Tr.F("st.vuln", "易伤 {0}", Convert.ToString(v))); }
+            else if (op == Op.Str) { p.str = p.str + v; this.Status(side, Tr.F("st.str", "力量 +{0}", Convert.ToString(v))); }
+            else if (op == Op.Dex) { p.dex = p.dex + v; this.Status(side, Tr.F("st.dex", "坚韧 +{0}", Convert.ToString(v))); }
+            else if (op == Op.Thorns) { p.thorns = p.thorns + v; this.Status(side, Tr.F("st.thorns", "荆棘 +{0}", Convert.ToString(v))); }
+            else if (op == Op.SelfDmg) { this.LoseHp(side, v, BEv.Damage); }
+            else if (op == Op.BlockX2) { this.GainBlock(side, p.block); }
+            else if (op == Op.EnergyNext) { p.energyNext = p.energyNext + v; }
+            else if (op == Op.DrawNext) { p.drawNext = p.drawNext + v; }
+            else if (op == Op.AddCard) { this.AddToHand(side, v * 2); }
+            else if (op == Op.PoisonX2) { o.poison = o.poison * 2; this.Status(1 - side, Tr.T("st.poisonx2", "中毒翻倍")); }
+            else if (op == Op.Detonate) { int b0 = o.burn; o.burn = 0; this.LoseHp(1 - side, b0 * v, BEv.Burn); }
+            else if (op == Op.Cleanse) { p.weakT = 0; p.vuln = 0; p.poison = 0; p.burn = 0; this.Status(side, Tr.T("st.cleanse", "净化")); }
+            else if (op == Op.StrDown) { o.str = o.str - v; this.Status(1 - side, Tr.F("st.strdown", "力量 -{0}", Convert.ToString(v))); }
+            else if (op == Op.ArmorBreak) { o.block = 0; this.Status(1 - side, Tr.T("st.armorbreak", "护甲击碎")); }
+            else if (op == Op.PowStr) { p.powStr = p.powStr + v; }
+            else if (op == Op.PowBlock) { p.powBlock = p.powBlock + v; }
+            else if (op == Op.PowPoison) { p.powPoison = p.powPoison + v; }
+            else if (op == Op.PowDraw) { p.powDraw = p.powDraw + v; }
+            else if (op == Op.PowTurret) { p.powTurret = p.powTurret + v; }
+            else if (op == Op.PowKeepBlock) { p.keepBlock = 1; }
+            else if (op == Op.PowComboBlock) { p.powComboBlock = p.powComboBlock + v; }
+            else if (op == Op.PowBurn) { p.powBurn = p.powBurn + v; }
+            else if (op == Op.PowThorns) { p.thornsPerm = p.thornsPerm + v; }
+            else if (op == Op.PowEnergy) { p.powEnergy = p.powEnergy + v; }
+            else if (op == Op.PowArcane) { p.powArcane = p.powArcane + v; }
+            else if (op == Op.PowBlade) { p.powBlade = p.powBlade + v; }
+            if (this.winner >= 0) { break; }
+        }
+        if (this.winner < 0) {
+            if (firstAttack && p.hero == 0) { o.burn = o.burn + 2; BEv e = this.Ev(BEv.Passive, 1 - side, 2); e.text = Tr.F("bev.burn", "{0} 灼烧+{1}", Db.Hero(0).passive, "2"); }
+            if (c.type == CType.Attack) { p.attacks = p.attacks + 1; }
+            if (c.type == CType.Arcane) {
+                p.secrets = p.secrets + 1; p.secretsTotal = p.secretsTotal + 1;
+                if (p.hero == 5) { this.GainBlock(side, 4); }
+                if (p.powArcane > 0) { this.Strike(1 - side, p.powArcane, BEv.Turret); }
+                if (p.Has(R.GearHeart) && p.secretsTotal % 3 == 0) { p.energy = p.energy + 1; this.RelicEv(side, Tr.F("bev.energy", "{0} 能量+{1}", Db.Relic(R.GearHeart).name, "1")); }
+                if (p.Has(R.Quill) && p.secrets == 1) { this.Draw(side, 1); }
+            }
+            if (p.powComboBlock > 0 && this.winner < 0) { this.GainBlock(side, p.powComboBlock); }
+            if (p.hero == 2 && p.played == 3 && this.winner < 0) { BEv e = this.Ev(BEv.Passive, side, 1); e.text = Tr.F("bev.draw", "{0} 抽 {1}", Db.Hero(2).passive, "1"); this.Draw(side, 1); }
+            if (p.Has(R.Bell) && p.played == 5) { this.RelicEv(side, Tr.F("bev.draw", "{0} 抽 {1}", Db.Relic(R.Bell).name, "2")); this.Draw(side, 2); }
+        }
+        if (CardDef.Has(ops, Op.Exhaust) || c.type == CType.Power) { p.exhausted.Add(code); } else { p.discard.Add(code); }
+        if (side == 0 && !this.sim) {
+            if (o.poison > this.maxPoison) { this.maxPoison = o.poison; }
+            if (o.burn > this.maxBurn) { this.maxBurn = o.burn; }
+        }
+        this.CheckEnd();
+    }
+    void Status(int side, string text) { BEv e = this.Ev(BEv.Status, side, 0); e.text = text; }
+
+    void CheckEnd() {
+        if (this.winner >= 0) { return; }
+        if (this.f[1].hp <= 0) { this.f[1].hp = 0; this.winner = 0; }
+        else if (this.f[0].hp <= 0) { this.f[0].hp = 0; this.winner = 1; }
+    }
+
+    // ------------------------------------------------------------------ AI
+    // 局面估值（站在 side 一方）
+    public double Eval(int side) {
+        Fighter me = this.f[side]; Fighter op = this.f[1 - side];
+        if (op.hp <= 0) { return 100000 + me.hp; }
+        if (me.hp <= 0) { return -100000; }
+        double threat = (op.maxEnergy + op.powEnergy) * op.DmgPerEnergy() + op.str * 2.0 + op.powTurret;
+        if (op.weakT > 0) { threat = threat * 0.75; }
+        if (me.vuln > 0) { threat = threat * 1.5; }
+        double blk = me.keepBlock > 0 ? me.block * 0.8 : Math.Min(me.block, threat);
+        double s = -op.hp * 1.25 + me.hp * 0.9 + blk * 0.75;
+        s = s + Math.Min(op.poison, 30) * 1.6 + Math.Min(op.burn, 20) * 1.3 - me.poison * 1.6 - me.burn * 1.3;
+        s = s + Math.Min(op.weakT, 3) * 2.2 + Math.Min(op.vuln, 3) * 2.6 - Math.Min(me.weakT, 3) * 2.0 - Math.Min(me.vuln, 3) * 2.4;
+        s = s + me.str * 4.5 + me.dex * 3.5 - op.str * 4.0;
+        s = s + me.thornsPerm * 2.5 + me.thorns * 0.8;
+        s = s + me.powStr * 9 + me.powBlock * 3 + me.powPoison * 5 + me.powDraw * 8 + me.powTurret * 3.5 + me.keepBlock * 8
+            + me.powComboBlock * 4 + me.powBurn * 4 + me.powEnergy * 12 + me.powArcane * 2.5 + me.powBlade * 7;
+        s = s + me.energyNext * 3 + me.drawNext * 2.5;
+        int playable = 0;
+        for (int i = 0; i < me.hand.Count; i = i + 1) {
+            int c = this.CostOf(side, me.hand[i]);
+            if (c >= 0 && c <= me.energy) { playable = playable + 1; }
+            if (CardDef.Has(Db.Of(me.hand[i]).OpsFor((me.hand[i] & 1) == 1), Op.Retain)) { s = s + 1.5; }
+        }
+        if (this.turn == side) { s = s + Math.Min(playable, me.energy) * 2.5 - op.block * 0.4; }
+        return s;
+    }
+
+    List<int> Playable(int side) {
+        List<int> r = new List<int>();
+        for (int i = 0; i < this.f[side].hand.Count; i = i + 1) { if (this.CanPlay(side, i)) { r.Add(i); } }
+        return r;
+    }
+
+    // 返回要打出的手牌下标，-1 = 结束回合。skill：0 新手 1 老练 2 大师（整回合前瞻）
+    public int AiPick(int side, int skill) {
+        List<int> cand = this.Playable(side);
+        if (cand.Count == 0) { return -1; }
+        double baseV = this.Eval(side);
+        int best = -1; double bestV = baseV + (skill == 0 ? 0.2 : 0.4);
+        for (int k = 0; k < cand.Count; k = k + 1) {
+            Battle b = this.Clone();
+            b.Play(side, cand[k]);
+            double v;
+            if (skill >= 2) { b.Rollout(side); v = b.Eval(side); }
+            else { v = b.Eval(side); }
+            if (skill == 0) { v = v + this.rng.Unit() * 6 - 3; }
+            if (v > bestV) { bestV = v; best = cand[k]; }
+        }
+        if (skill >= 2 && best < 0) {
+            // 大师：若整回合打完都不如不打，就停手
+            return -1;
+        }
+        return best;
+    }
+    void Rollout(int side) {
+        int guard = 0;
+        while (this.winner < 0 && guard < 12) {
+            guard = guard + 1;
+            int p = this.AiPick(side, 1);
+            if (p < 0) { return; }
+            this.Play(side, p);
+        }
+    }
+}

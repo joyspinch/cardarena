@@ -1,0 +1,659 @@
+using System;
+using System.Collections.Generic;
+using Kit;
+
+// 星砂竞技场 · 一局挑战：三幕分支路线、节点（战斗 / 精英 / 事件 / 商店 / 休息 / 宝箱 / 首领）、奖励、事件、商店、存档、机器人。
+
+public class Node {
+    public const int Fight = 0; public const int Elite = 1; public const int Event = 2; public const int Shop = 3; public const int Rest = 4; public const int Treasure = 5; public const int Boss = 6;
+    public static string Name(int t) {
+        string[] n = new string[] { Tr.T("node.0", "对决"), Tr.T("node.1", "精英"), Tr.T("node.2", "奇遇"), Tr.T("node.3", "商店"), Tr.T("node.4", "篝火"), Tr.T("node.5", "宝箱"), Tr.T("node.6", "首领") };
+        return n[t];
+    }
+}
+
+public class ShopItem {
+    public int kind;    // 0 卡 1 遗物 2 移除
+    public int value; public int price; public bool sold;
+}
+
+public class Run {
+    public const int Rows = 7; public const int Cols = 4; public const int Acts = 3;
+    public int hero; public int asc; public bool daily; public int dailyMod = -1; public int seed;
+    public KRng rng;
+    public int hp; public int maxHp; public int gold;
+    public List<int> deck; public List<int> relics;
+    public int act; public int row = -1; public int col = -1;
+    public int[] map; public int[] edges;
+    public int eventsSeen;
+    public int removeCost = 75;
+    // 统计
+    public int floors; public int elites; public int bosses; public int fights; public int upgrades; public int goldSpent; public int eventsDone;
+    public int turnsTotal; public int maxGold; public int maxHit; public int maxBlock; public int maxPlays; public int maxPoison; public int maxBurn;
+    public bool won; public bool over; public string killer = "";
+    public bool flawlessElite;
+    // 当前节点的待处理内容
+    public List<int> rewardCards; public int rewardGold; public int rewardRelic = -1; public List<int> bossRelics;
+    public List<ShopItem> shop;
+    public int curEvent = -1;
+    public int pendingPick;   // 1 升级 2 移除 3 复制 4 变换
+    public bool pendingEliteFight;
+
+    public static string AscText(int i) {
+        string[] t = new string[] { Tr.T("asc.0", "标准难度"), Tr.T("asc.1", "精英出现得更频繁"), Tr.T("asc.2", "普通对手生命 +10%"), Tr.T("asc.3", "精英开场 +1 力量"), Tr.T("asc.4", "首领生命 +10%"), Tr.T("asc.5", "篝火只回复 20% 生命"), Tr.T("asc.6", "初始牌组多一张诅咒「疑云」"), Tr.T("asc.7", "金币奖励 -25%"), Tr.T("asc.8", "对手开场获得 4 护甲"), Tr.T("asc.9", "初始生命 -10%"), Tr.T("asc.10", "首领开场 +2 力量"), Tr.T("asc.11", "商店价格 +15%"), Tr.T("asc.12", "稀有卡出现率降低") };
+        return t[i];
+    }
+    public const int MaxAsc = 12;
+    public static string DailyText(int i) {
+        string[] t = new string[] { Tr.T("daily.0", "金币翻倍"), Tr.T("daily.1", "开局获得一件稀有遗物"), Tr.T("daily.2", "卡牌奖励全部是升级版"), Tr.T("daily.3", "生命上限 -15，开局两件遗物"), Tr.T("daily.4", "精英遍地"), Tr.T("daily.5", "开局多两张随机稀有牌") };
+        return t[i];
+    }
+
+    public Run() {
+        this.deck = new List<int>(); this.relics = new List<int>();
+        this.rewardCards = new List<int>(); this.bossRelics = new List<int>(); this.shop = new List<ShopItem>();
+    }
+
+    public void Start(int hero, int asc, int seed, bool daily) {
+        this.hero = hero; this.asc = asc; this.seed = seed; this.daily = daily;
+        this.rng = new KRng(seed);
+        HeroDef h = Db.Hero(hero);
+        this.maxHp = h.hp;
+        if (asc >= 9) { this.maxHp = this.maxHp * 9 / 10; }
+        this.gold = 99;
+        this.deck.Clear(); this.relics.Clear();
+        for (int i = 0; i < h.starter.Length; i = i + 1) { this.deck.Add(h.starter[i] * 2); }
+        if (asc >= 6) { this.deck.Add(Db.Doubt * 2); }
+        if (daily) {
+            this.dailyMod = (seed / 7) % 6;
+            if (this.dailyMod == 1) { this.GainRelic(this.RollRelic(1)); }
+            if (this.dailyMod == 3) { this.maxHp = this.maxHp - 15; this.GainRelic(this.RollRelic(0)); this.GainRelic(this.RollRelic(0)); }
+            if (this.dailyMod == 5) { for (int k = 0; k < 2; k = k + 1) { List<int> p = Db.Pool(hero, 3); this.deck.Add(p[this.rng.Range(p.Count)] * 2); } }
+        }
+        this.hp = this.maxHp;
+        this.act = 0;
+        this.GenMap();
+    }
+
+    public bool Has(int r) { return this.relics.Contains(r); }
+
+    // ------------------------------------------------------------------ 路线
+    public void GenMap() {
+        KRng r = new KRng(this.seed + 7919 * (this.act + 1));
+        this.map = new int[Rows * Cols];
+        this.edges = new int[Rows * Cols];
+        int eliteW = 12 + (this.asc >= 1 ? 6 : 0) + (this.dailyMod == 4 ? 14 : 0);
+        for (int row = 0; row < Rows; row = row + 1) {
+            for (int c = 0; c < Cols; c = c + 1) {
+                int t = Node.Fight;
+                if (row == 0) { t = Node.Fight; }
+                else if (row == Rows - 1) { t = Node.Rest; }
+                else {
+                    int w = r.Range(100);
+                    int fightW = 44; int eventW = 22; int shopW = row >= 2 ? 9 : 0; int restW = row >= 3 && row < Rows - 2 ? 9 : 0;
+                    int eW = row >= 2 ? eliteW : 0;
+                    int tot = fightW + eventW + shopW + restW + eW;
+                    w = r.Range(tot);
+                    if (w < fightW) { t = Node.Fight; }
+                    else if (w < fightW + eventW) { t = Node.Event; }
+                    else if (w < fightW + eventW + shopW) { t = Node.Shop; }
+                    else if (w < fightW + eventW + shopW + restW) { t = Node.Rest; }
+                    else { t = Node.Elite; }
+                }
+                this.map[row * Cols + c] = t;
+            }
+        }
+        // 第 3 排放两个宝箱
+        int t1 = r.Range(Cols); int t2 = (t1 + 1 + r.Range(Cols - 1)) % Cols;
+        this.map[3 * Cols + t1] = Node.Treasure; this.map[3 * Cols + t2] = Node.Treasure;
+        for (int row = 0; row < Rows - 1; row = row + 1) {
+            for (int c = 0; c < Cols; c = c + 1) {
+                int m = 1 << c;
+                if (r.Range(100) < 60) {
+                    int d = r.Range(2) == 0 ? -1 : 1;
+                    if (c + d < 0 || c + d >= Cols) { d = -d; }
+                    m = m | (1 << (c + d));
+                }
+                this.edges[row * Cols + c] = m;
+            }
+        }
+        this.row = -1; this.col = -1;
+    }
+    public int NodeAt(int row, int c) { if (row >= Rows) { return Node.Boss; } return this.map[row * Cols + c]; }
+    public bool Reachable(int row, int c) {
+        if (row == this.row + 1) {
+            if (this.row < 0) { return row == 0; }
+            if (row >= Rows) { return true; }
+            return (this.edges[this.row * Cols + this.col] & (1 << c)) != 0;
+        }
+        return false;
+    }
+    public int CurrentNode() { return this.row >= Rows ? Node.Boss : this.map[this.row * Cols + this.col]; }
+
+    // ------------------------------------------------------------------ 战斗
+    public int foe; public bool foeElite; public bool foeBoss;
+    public Battle MakeBattle(int nodeType) {
+        KRng r = new KRng(this.seed + this.act * 977 + (this.row + 2) * 131 + this.col * 17 + this.fights * 3);
+        this.foeElite = nodeType == Node.Elite; this.foeBoss = nodeType == Node.Boss;
+        int foe;
+        if (this.foeBoss) { foe = this.act == 0 ? Db.Boss1 : (this.act == 1 ? Db.Boss2 : Db.Boss3); }
+        else if (this.foeElite && r.Range(100) < 55) { foe = r.Range(2) == 0 ? Db.EliteA : Db.EliteB; }
+        else { foe = r.Range(Db.PlayableHeroes - 1); if (foe >= this.hero) { foe = foe + 1; } }
+        this.foe = foe;
+        HeroDef fd = Db.Hero(foe);
+        List<int> od = new List<int>();
+        for (int i = 0; i < fd.starter.Length; i = i + 1) { od.Add(fd.starter[i] * 2); }
+        int extra = this.act * 2 + this.row / 3 + (this.foeElite ? 1 : 0) + (this.foeBoss ? this.act * 2 : 0);
+        List<int> pool = Db.OwnedBy(foe);
+        List<int> neutral = Db.Pool(99, 1);
+        for (int i = 0; i < extra; i = i + 1) {
+            int id = pool.Count > 3 && (r.Range(100) < 70 || foe >= 6) ? pool[r.Range(pool.Count)] : neutral[r.Range(neutral.Count)];
+            if (Db.Card(id).type == CType.Curse) { continue; }
+            bool up = r.Range(100) < this.act * 25 + (this.foeBoss ? 20 : 0);
+            od.Add(id * 2 + (up ? 1 : 0));
+        }
+        double hpF;
+        if (this.foeBoss) { hpF = 1.0 + (this.asc >= 4 ? 0.1 : 0); }
+        else {
+            hpF = 0.32 + 0.035 * Math.Max(0, this.row) + 0.2 * this.act;
+            if (foe == Db.EliteA || foe == Db.EliteB) { hpF = hpF * 1.0 + 0.25 * this.act; }
+            else if (this.foeElite) { hpF = hpF * 1.45; }
+            if (this.asc >= 2) { hpF = hpF * 1.1; }
+        }
+        int foeHp = (int)Math.Round(fd.hp * hpF);
+        Fighter op = new Fighter(foe, foeHp, od);
+        op.elite = this.foeElite; op.boss = this.foeBoss;
+        if (this.foeElite && !(foe == Db.EliteA || foe == Db.EliteB)) { op.str = op.str + 1; }
+        if (this.foeElite && this.asc >= 3) { op.str = op.str + 1; }
+        if (this.foeBoss && this.asc >= 10) { op.str = op.str + 2; }
+        // 普通对手前两幕只有 2 点能量（澜多 1）；精英 3；终局首领 4
+        if (!this.foeElite && !this.foeBoss) { op.maxEnergy = (this.act < 2 ? 2 : 3) + (foe == 3 ? 1 : 0); }
+        if (this.foeBoss && this.act == 2) { op.maxEnergy = 4; }
+        if (!this.foeBoss && this.act == 0) { op.handSize = 4; }
+        Fighter me = new Fighter(this.hero, this.maxHp, this.deck);
+        me.hp = this.hp;
+        for (int i = 0; i < this.relics.Count; i = i + 1) { me.relics.Add(this.relics[i]); }
+        if (this.Has(R.CrownShard) || this.Has(R.MoltenCore) || this.Has(R.Mirror)) { me.maxEnergy = me.maxEnergy + 1; }
+        Battle b = new Battle(me, op, r.Next() + 1);
+        b.Begin();
+        if (this.asc >= 8) { op.block = op.block + 4; }
+        return b;
+    }
+
+    // 战斗结束：写回生命与统计，生成奖励
+    public void AfterBattle(Battle b) {
+        Fighter me = b.f[0];
+        this.fights = this.fights + 1;
+        this.turnsTotal = this.turnsTotal + b.round;
+        if (b.maxHit > this.maxHit) { this.maxHit = b.maxHit; }
+        if (b.maxBlockTurn > this.maxBlock) { this.maxBlock = b.maxBlockTurn; }
+        if (b.maxPlaysTurn > this.maxPlays) { this.maxPlays = b.maxPlaysTurn; }
+        if (b.maxPoison > this.maxPoison) { this.maxPoison = b.maxPoison; }
+        if (b.maxBurn > this.maxBurn) { this.maxBurn = b.maxBurn; }
+        if (b.winner != 0) {
+            this.hp = 0; this.over = true; this.won = false;
+            HeroDef fd = Db.Hero(this.foe);
+            this.killer = fd.name;
+            return;
+        }
+        this.hp = Math.Max(1, me.hp);
+        if (this.Has(R.BloodVial)) { this.hp = Math.Min(this.maxHp, this.hp + 6); }
+        this.flawlessElite = this.foeElite && b.dmgTaken == 0;
+        int g = this.foeBoss ? 70 + this.rng.Range(15) : (this.foeElite ? 28 + this.rng.Range(12) : 12 + this.rng.Range(9));
+        if (this.Has(R.Canary)) { g = g + 12; }
+        if (this.asc >= 7) { g = g * 3 / 4; }
+        if (this.dailyMod == 0) { g = g * 2; }
+        this.rewardGold = g;
+        this.rewardRelic = -1;
+        this.bossRelics.Clear();
+        if (this.foeElite) { this.elites = this.elites + 1; this.rewardRelic = this.RollRelic(this.rng.Range(100) < 60 ? 0 : 1); }
+        if (this.foeBoss) {
+            this.bosses = this.bosses + 1;
+            if (this.act == Acts - 1) { this.won = true; this.over = true; return; }
+            for (int k = 0; k < 3; k = k + 1) { int rr = this.RollRelic(2); if (rr >= 0 && !this.bossRelics.Contains(rr)) { this.bossRelics.Add(rr); } }
+        }
+        this.RollCardReward(this.foeBoss ? 2 : (this.foeElite ? 1 : 0));
+    }
+
+    public void RollCardReward(int tier) {
+        this.rewardCards.Clear();
+        int n = 3 + (this.Has(R.Contract) ? 1 : 0) - (this.Has(R.Mirror) ? 1 : 0);
+        int guard = 0;
+        while (this.rewardCards.Count < n && guard < 200) {
+            guard = guard + 1;
+            int roll = this.rng.Range(100);
+            int legend = tier == 2 ? 100 : (tier == 1 ? 13 : 5);
+            int rare = tier == 2 ? 0 : (tier == 1 ? 42 : 32);
+            if (this.asc >= 12) { rare = rare * 2 / 3; legend = legend * 2 / 3; if (tier == 2) { legend = 100; } }
+            int rar = roll < legend ? 3 : (roll < legend + rare ? 2 : 1);
+            List<int> pool = Db.Pool(this.hero, rar);
+            if (pool.Count == 0) { continue; }
+            // 本职牌权重更高
+            int id = pool[this.rng.Range(pool.Count)];
+            if (Db.Card(id).owner == -1 && this.rng.Range(100) < 45) { continue; }
+            bool dup = false;
+            for (int i = 0; i < this.rewardCards.Count; i = i + 1) { if (this.rewardCards[i] >> 1 == id) { dup = true; } }
+            if (dup) { continue; }
+            bool up = this.dailyMod == 2 || this.rng.Range(100) < this.act * 12;
+            this.rewardCards.Add(id * 2 + (up ? 1 : 0));
+        }
+    }
+
+    // rarity：0 普通 1 稀有 2 首领
+    public int RollRelic(int rarity) {
+        List<int> pool = new List<int>();
+        List<RelicDef> all = Db.Relics();
+        for (int i = 0; i < all.Count; i = i + 1) { if (all[i].rarity == rarity && !this.relics.Contains(i)) { pool.Add(i); } }
+        if (pool.Count == 0) {
+            for (int i = 0; i < all.Count; i = i + 1) { if (all[i].rarity < 2 && !this.relics.Contains(i)) { pool.Add(i); } }
+        }
+        if (pool.Count == 0) { return -1; }
+        return pool[this.rng.Range(pool.Count)];
+    }
+    public void GainRelic(int id) {
+        if (id < 0 || this.relics.Contains(id)) { return; }
+        this.relics.Add(id);
+        if (id == R.Purse) { this.AddGold(100); }
+        if (id == R.Tome) { this.maxHp = this.maxHp + 10; this.hp = this.hp + 10; }
+        if (id == R.Whetstone) { this.UpgradeRandom(CType.Attack, 2); }
+        if (id == R.Crest) { this.UpgradeRandom(CType.Guard, 2); }
+    }
+    public void AddGold(int g) { this.gold = this.gold + g; if (this.gold > this.maxGold) { this.maxGold = this.gold; } }
+    public void UpgradeRandom(int type, int n) {
+        for (int k = 0; k < n; k = k + 1) {
+            List<int> idx = new List<int>();
+            for (int i = 0; i < this.deck.Count; i = i + 1) {
+                CardDef d = Db.Of(this.deck[i]);
+                if ((this.deck[i] & 1) == 0 && d.type != CType.Curse && (type < 0 || d.type == type)) { idx.Add(i); }
+            }
+            if (idx.Count == 0) { return; }
+            int j = idx[this.rng.Range(idx.Count)];
+            this.deck[j] = this.deck[j] | 1;
+            this.upgrades = this.upgrades + 1;
+        }
+    }
+    public bool CanUpgrade(int code) { return (code & 1) == 0 && Db.Of(code).type != CType.Curse; }
+    public void Upgrade(int deckIdx) { if (this.CanUpgrade(this.deck[deckIdx])) { this.deck[deckIdx] = this.deck[deckIdx] | 1; this.upgrades = this.upgrades + 1; } }
+
+    // ------------------------------------------------------------------ 篝火
+    public int RestHeal() {
+        int pct = this.asc >= 5 ? 20 : 30;
+        if (this.Has(R.Boots)) { pct = pct + 15; }
+        int h = Math.Min(this.maxHp - this.hp, this.maxHp * pct / 100);
+        return Math.Max(0, h);
+    }
+
+    // ------------------------------------------------------------------ 商店
+    public int PriceMul(int p) {
+        if (this.Has(R.Guild)) { p = p * 4 / 5; }
+        if (this.asc >= 11) { p = p * 115 / 100; }
+        return p;
+    }
+    public void GenShop() {
+        this.shop.Clear();
+        int[] rar = new int[] { 1, 1, 2, 2, 3 };
+        for (int i = 0; i < 5; i = i + 1) {
+            List<int> pool = Db.Pool(this.hero, rar[i]);
+            int id = pool[this.rng.Range(pool.Count)];
+            ShopItem s = new ShopItem(); s.kind = 0; s.value = id * 2;
+            int b0 = rar[i] == 1 ? 50 : (rar[i] == 2 ? 78 : 140);
+            s.price = this.PriceMul(b0 + this.rng.Range(15));
+            this.shop.Add(s);
+        }
+        this.shop[this.rng.Range(5)].price = this.shop[0].price / 2 + 5;
+        for (int i = 0; i < 3; i = i + 1) {
+            int rr = this.RollRelic(i == 2 ? 1 : 0);
+            if (rr < 0) { continue; }
+            bool dup = false;
+            for (int k = 0; k < this.shop.Count; k = k + 1) { if (this.shop[k].kind == 1 && this.shop[k].value == rr) { dup = true; } }
+            if (dup) { continue; }
+            ShopItem s = new ShopItem(); s.kind = 1; s.value = rr; s.price = this.PriceMul((i == 2 ? 230 : 150) + this.rng.Range(30));
+            this.shop.Add(s);
+        }
+        ShopItem rm = new ShopItem(); rm.kind = 2; rm.price = this.PriceMul(this.removeCost);
+        this.shop.Add(rm);
+    }
+    public bool Buy(int i) {
+        ShopItem s = this.shop[i];
+        if (s.sold || this.gold < s.price) { return false; }
+        this.gold = this.gold - s.price;
+        this.goldSpent = this.goldSpent + s.price;
+        if (s.kind == 0) { this.deck.Add(s.value); s.sold = true; }
+        else if (s.kind == 1) { this.GainRelic(s.value); s.sold = true; }
+        else { this.removeCost = this.removeCost + 25; s.sold = true; this.pendingPick = 2; }
+        return true;
+    }
+
+    // ------------------------------------------------------------------ 奇遇
+    public const int EventCount = 14;
+    public static string EventTitle(int e) {
+        string[] t = new string[] { Tr.T("event.title.0", "流浪货郎"), Tr.T("event.title.1", "星砂泉"), Tr.T("event.title.2", "禁书阁"), Tr.T("event.title.3", "无人锻炉"), Tr.T("event.title.4", "骰盅赌徒"), Tr.T("event.title.5", "镜湖"), Tr.T("event.title.6", "遗忘之井"), Tr.T("event.title.7", "受伤的斗士"), Tr.T("event.title.8", "神秘的蛋"), Tr.T("event.title.9", "试炼场"), Tr.T("event.title.10", "占星师"), Tr.T("event.title.11", "废墟宝箱"), Tr.T("event.title.12", "旧日训练场"), Tr.T("event.title.13", "沙暴") };
+        return t[e];
+    }
+    public static string EventText(int e) {
+        string[] t = new string[] {
+            Tr.T("event.text.0", "一个背着巨大货架的货郎拦住你：“好东西，只卖识货的人。”"),
+            Tr.T("event.text.1", "竞技场地下有一眼泛着星光的泉水。喝一口，伤口在发烫。"),
+            Tr.T("event.text.2", "落满灰尘的书架上，有一本书在自己翻页。"),
+            Tr.T("event.text.3", "炉火还旺着，铁砧上留着前人没打完的剑胚。"),
+            Tr.T("event.text.4", "“押大还是押小？”赌徒摇着骰盅，笑得露出金牙。"),
+            Tr.T("event.text.5", "湖面平静如镜，倒影里的你手里多了一张牌。"),
+            Tr.T("event.text.6", "井底传来低语：“扔下一样东西，你会走得更轻。”"),
+            Tr.T("event.text.7", "一位浑身是伤的斗士靠在墙边，向你伸出手。"),
+            Tr.T("event.text.8", "路中间躺着一颗温热的蛋，壳上的花纹像星图。"),
+            Tr.T("event.text.9", "教官敲了敲铁门：“想要更好的奖赏？先打赢我的学生。”"),
+            Tr.T("event.text.10", "占星师盯着你的牌组：“你的命运还可以改写。”"),
+            Tr.T("event.text.11", "坍塌的看台下压着一只铁箱，箱缝里渗出不祥的黑雾。"),
+            Tr.T("event.text.12", "空荡荡的训练场上还立着几具木人，墙上刻着前辈的心得。"),
+            Tr.T("event.text.13", "地平线上卷起一堵沙墙，正朝你压过来。") };
+        return t[e];
+    }
+    // 返回选项文字；不可选的以「×」开头
+    public List<string> EventOptions(int e) {
+        List<string> o = new List<string>();
+        int pct10 = this.maxHp / 10;
+        string leave = Tr.T("event.opt.leave", "离开");
+        if (e == 0) { o.Add(this.gold >= 60 ? Tr.F("event.opt.0a", "花 {0} 金：随机获得一件遗物", "60") : Run.Need(60)); o.Add(leave); }
+        else if (e == 1) { o.Add(Tr.F("event.opt.1a", "痛饮：回复 {0} 生命", Convert.ToString(this.maxHp / 3))); o.Add(Tr.F("event.opt.1b", "浸泡：最大生命 +{0}", "6")); }
+        else if (e == 2) { o.Add(Tr.F("event.opt.2a", "翻开它：获得一张传说牌，同时获得诅咒「{0}」", Db.Card(Db.Doubt).name)); o.Add(leave); }
+        else if (e == 3) { o.Add(Tr.T("event.opt.3a", "锻造：升级一张牌")); o.Add(Tr.F("event.opt.3b", "猛火：随机升级 {0} 张牌，失去 {1} 生命", "2", "6")); }
+        else if (e == 4) { o.Add(this.gold >= 30 ? Tr.F("event.opt.4a", "押注 {0} 金：一半机会赢 {1} 金", "30", "90") : Run.Need(30)); o.Add(leave); }
+        else if (e == 5) { o.Add(Tr.T("event.opt.5a", "伸手：复制一张牌")); o.Add(leave); }
+        else if (e == 6) { o.Add(Tr.T("event.opt.6a", "扔下：移除一张牌")); o.Add(leave); }
+        else if (e == 7) { o.Add(Tr.F("event.opt.7a", "分他一些血：失去 {0} 生命，获得一件遗物", "8")); o.Add(this.gold >= 40 ? Tr.F("event.opt.7b", "给他 {0} 金：获得一张稀有牌", "40") : Run.Need(40)); o.Add(leave); }
+        else if (e == 8) { o.Add(Tr.F("event.opt.8a", "孵化：获得一件稀有遗物，最大生命 -{0}", "6")); o.Add(leave); }
+        else if (e == 9) { o.Add(Tr.T("event.opt.9a", "应战：与精英对决，胜利后额外得到遗物")); o.Add(leave); }
+        else if (e == 10) { o.Add(Tr.T("event.opt.10a", "改写：变换一张牌")); o.Add(this.gold >= 30 ? Tr.F("event.opt.10b", "付 {0} 金：升级一张牌", "30") : Run.Need(30)); }
+        else if (e == 11) { o.Add(Tr.F("event.opt.11a", "撬开：获得 {0} 金与诅咒「{1}」", "70", Db.Card(Db.Bruise).name)); o.Add(Tr.F("event.opt.11b", "只摸走缝里的：获得 {0} 金", "25")); }
+        else if (e == 12) { o.Add(Tr.T("event.opt.12a", "照着练：随机获得一张本职稀有牌")); o.Add(Tr.T("event.opt.12b", "读心得：随机升级一张牌")); }
+        else if (e == 13) { o.Add(Tr.F("event.opt.13a", "硬扛：失去 {0} 生命", Convert.ToString(pct10))); o.Add(this.gold >= 35 ? Tr.F("event.opt.13b", "花 {0} 金找地方躲：不受伤", "35") : Run.Need(35)); }
+        return o;
+    }
+    // 不可选的选项以「×」开头
+    static string Need(int g) { return "×" + Tr.F("event.opt.need", "需要 {0} 金", Convert.ToString(g)); }
+    public int PickEvent() {
+        int guard = 0;
+        while (guard < 50) {
+            guard = guard + 1;
+            int e = this.rng.Range(EventCount);
+            if ((this.eventsSeen & (1 << e)) != 0) { continue; }
+            if (e == 9 && this.act == 0 && this.row < 2) { continue; }
+            this.eventsSeen = this.eventsSeen | (1 << e);
+            return e;
+        }
+        this.eventsSeen = 0;
+        return this.rng.Range(EventCount);
+    }
+    // 执行选项，返回结果文字
+    public string ResolveEvent(int e, int opt) {
+        this.eventsDone = this.eventsDone + 1;
+        this.pendingPick = 0; this.pendingEliteFight = false;
+        if (e == 0) { if (opt == 0) { this.gold = this.gold - 60; this.goldSpent = this.goldSpent + 60; int r = this.RollRelic(0); this.GainRelic(r); return Tr.F("event.res.0a", "你得到了「{0}」。", Db.Relic(r).name); } return Tr.T("event.res.0b", "货郎耸耸肩，消失在人群里。"); }
+        if (e == 1) { if (opt == 0) { this.hp = Math.Min(this.maxHp, this.hp + this.maxHp / 3); return Tr.T("event.res.1a", "泉水冲走了疲惫。"); } this.maxHp = this.maxHp + 6; this.hp = this.hp + 6; return Tr.T("event.res.1b", "你的身体变得更结实了。"); }
+        if (e == 2) { if (opt == 0) { List<int> p = Db.Pool(this.hero, 3); int id = p[this.rng.Range(p.Count)]; this.deck.Add(id * 2); this.deck.Add(Db.Doubt * 2); return Tr.F("event.res.2a", "你学会了「{0}」，但心里多了一团疑云。", Db.Card(id).name); } return Tr.T("event.res.2b", "你把书合上了。"); }
+        if (e == 3) { if (opt == 0) { this.pendingPick = 1; return Tr.T("event.res.3a", "选择一张牌放上铁砧。"); } this.UpgradeRandom(-1, 2); this.hp = Math.Max(1, this.hp - 6); return Tr.T("event.res.3b", "火星溅了你一身，但两张牌更锋利了。"); }
+        if (e == 4) { if (opt == 0) { this.gold = this.gold - 30; if (this.rng.Range(2) == 0) { this.AddGold(90); return Tr.F("event.res.4win", "骰子停在「大」——你赢了 {0} 金！", "90"); } return Tr.F("event.res.4lose", "骰子停在「小」，{0} 金打了水漂。", "30"); } return Tr.T("event.res.4b", "赌徒啐了一口。"); }
+        if (e == 5) { if (opt == 0) { this.pendingPick = 3; return Tr.T("event.res.5a", "选择要复制的牌。"); } return Tr.T("event.res.5b", "湖面恢复了平静。"); }
+        if (e == 6) { if (opt == 0) { this.pendingPick = 2; return Tr.T("event.res.6a", "选择要舍弃的牌。"); } return Tr.T("event.res.6b", "低语渐渐远去。"); }
+        if (e == 7) {
+            if (opt == 0) { this.hp = Math.Max(1, this.hp - 8); int r = this.RollRelic(0); this.GainRelic(r); return Tr.F("event.res.7a", "他把「{0}」塞进你手里。", Db.Relic(r).name); }
+            if (opt == 1) { this.gold = this.gold - 40; this.goldSpent = this.goldSpent + 40; List<int> p = Db.Pool(this.hero, 2); int id = p[this.rng.Range(p.Count)]; this.deck.Add(id * 2); return Tr.F("event.res.7b", "他教了你一招「{0}」。", Db.Card(id).name); }
+            return Tr.T("event.res.7c", "你默默走开了。");
+        }
+        if (e == 8) { if (opt == 0) { int r = this.RollRelic(1); this.GainRelic(r); this.maxHp = this.maxHp - 6; this.hp = Math.Min(this.hp, this.maxHp); return Tr.F("event.res.8a", "蛋壳裂开，里面是「{0}」。", Db.Relic(r).name); } return Tr.T("event.res.8b", "你绕开了那颗蛋。"); }
+        if (e == 9) { if (opt == 0) { this.pendingEliteFight = true; return Tr.T("event.res.9a", "铁门打开了。"); } return Tr.T("event.res.9b", "教官失望地摇了摇头。"); }
+        if (e == 10) { if (opt == 0) { this.pendingPick = 4; return Tr.T("event.res.10a", "选择要改写的牌。"); } this.gold = this.gold - 30; this.goldSpent = this.goldSpent + 30; this.pendingPick = 1; return Tr.T("event.res.10b", "选择要升级的牌。"); }
+        if (e == 11) { if (opt == 0) { this.AddGold(70); this.deck.Add(Db.Bruise * 2); return Tr.T("event.res.11a", "黑雾钻进了你的伤口。"); } this.AddGold(25); return Tr.F("event.res.11b", "你摸到 {0} 金就收手了。", "25"); }
+        if (e == 12) { if (opt == 0) { List<int> p = Db.OwnedBy(this.hero); List<int> q = new List<int>(); for (int i = 0; i < p.Count; i = i + 1) { if (Db.Card(p[i]).rarity == 2) { q.Add(p[i]); } } int id = q.Count > 0 ? q[this.rng.Range(q.Count)] : Db.Strike; this.deck.Add(id * 2); return Tr.F("event.res.12a", "你练会了「{0}」。", Db.Card(id).name); } this.UpgradeRandom(-1, 1); return Tr.T("event.res.12b", "前辈的心得让你茅塞顿开。"); }
+        if (e == 13) { if (opt == 0) { this.hp = Math.Max(1, this.hp - this.maxHp / 10); return Tr.T("event.res.13a", "沙粒像刀子一样割过皮肤。"); } this.gold = this.gold - 35; this.goldSpent = this.goldSpent + 35; return Tr.T("event.res.13b", "你躲进了一座废弃的看台。"); }
+        return "";
+    }
+    // 卡牌选择（升级 / 移除 / 复制 / 变换）
+    public bool PickValid(int mode, int code) {
+        if (mode == 1) { return this.CanUpgrade(code); }
+        if (mode == 4) { return Db.Of(code).type != CType.Curse || true; }
+        return true;
+    }
+    public string ApplyPick(int mode, int deckIdx) {
+        int code = this.deck[deckIdx];
+        string nm = Db.Of(code).name;
+        this.pendingPick = 0;
+        if (mode == 1) { this.Upgrade(deckIdx); return Tr.F("pick.upgraded", "「{0}」升级了！", nm); }
+        if (mode == 2) { this.deck.RemoveAt(deckIdx); return Tr.F("pick.removed", "「{0}」被移出了牌组。", nm); }
+        if (mode == 3) { this.deck.Add(code); return Tr.F("pick.copied", "复制了「{0}」。", nm); }
+        if (mode == 4) {
+            List<int> p = Db.Pool(this.hero, -1);
+            int id = p[this.rng.Range(p.Count)];
+            this.deck[deckIdx] = id * 2;
+            return Tr.F("pick.transformed", "「{0}」变成了「{1}」。", nm, Db.Card(id).name);
+        }
+        return "";
+    }
+
+    public int Score() {
+        int s = this.floors * 10 + this.elites * 30 + this.bosses * 100 + this.asc * 40 + (this.won ? 500 : 0) + this.gold / 5;
+        return s;
+    }
+
+    // ------------------------------------------------------------------ 存档
+    static string Csv(List<int> l) { string s = ""; for (int i = 0; i < l.Count; i = i + 1) { s = s + (i > 0 ? "," : "") + Convert.ToString(l[i]); } return s; }
+    public static int SafeInt(string s, int def) {
+        if (s == null) { return def; }
+        string t = s.Trim();
+        if (t.Length == 0) { return def; }
+        int sign = 1; int i = 0; int v = 0;
+        if (((int)t[0] & 255) == 45) { sign = -1; i = 1; }
+        if (i >= t.Length) { return def; }
+        while (i < t.Length) {
+            int ch = (int)t[i] & 255;
+            if (ch < 48 || ch > 57) { return def; }
+            v = v * 10 + (ch - 48);
+            if (v > 200000000) { return def; }
+            i = i + 1;
+        }
+        return v * sign;
+    }
+    static List<int> ParseList(string s, bool ok) {
+        List<int> r = new List<int>();
+        if (s == null || s == "") { return r; }
+        List<string> p = s.Split(',');
+        for (int i = 0; i < p.Count; i = i + 1) { int v = Run.SafeInt(p[i], -999999); if (v == -999999) { return null; } r.Add(v); }
+        return r;
+    }
+    public string Serialize() {
+        int[] v = new int[] { 3, this.hero, this.asc, this.daily ? 1 : 0, this.dailyMod, this.seed, this.rng.state, this.hp, this.maxHp, this.gold,
+            this.act, this.row, this.col, this.eventsSeen, this.removeCost, this.floors, this.elites, this.bosses, this.fights, this.upgrades,
+            this.goldSpent, this.eventsDone, this.turnsTotal, this.maxGold, this.maxHit, this.maxBlock, this.maxPlays, this.maxPoison, this.maxBurn };
+        string s = "";
+        for (int i = 0; i < v.Length; i = i + 1) { s = s + (i > 0 ? "," : "") + Convert.ToString(v[i]); }
+        return s + "|" + Run.Csv(this.deck) + "|" + Run.Csv(this.relics);
+    }
+    // 存档损坏时返回 false（调用方丢弃它）
+    public bool Restore(string s) {
+        if (s == null || s == "") { return false; }
+        List<string> parts = s.Split('|');
+        if (parts.Count != 3) { return false; }
+        List<int> v = Run.ParseList(parts[0], true);
+        List<int> deck = Run.ParseList(parts[1], true);
+        List<int> rel = Run.ParseList(parts[2], true);
+        if (v == null || deck == null || rel == null || v.Count < 29 || v[0] != 3 || deck.Count == 0) { return false; }
+        int nCards = Db.Cards().Count; int nRel = Db.Relics().Count;
+        for (int i = 0; i < deck.Count; i = i + 1) { if (deck[i] < 0 || (deck[i] >> 1) >= nCards) { return false; } }
+        for (int i = 0; i < rel.Count; i = i + 1) { if (rel[i] < 0 || rel[i] >= nRel) { return false; } }
+        if (v[1] < 0 || v[1] >= Db.PlayableHeroes || v[10] < 0 || v[10] >= Acts || v[7] <= 0 || v[11] < -1 || v[11] > Rows) { return false; }
+        this.hero = v[1]; this.asc = v[2]; this.daily = v[3] == 1; this.dailyMod = v[4]; this.seed = v[5]; this.rng = new KRng(v[6]);
+        this.hp = v[7]; this.maxHp = v[8]; this.gold = v[9]; this.act = v[10];
+        this.eventsSeen = v[13]; this.removeCost = v[14]; this.floors = v[15]; this.elites = v[16]; this.bosses = v[17]; this.fights = v[18];
+        this.upgrades = v[19]; this.goldSpent = v[20]; this.eventsDone = v[21]; this.turnsTotal = v[22]; this.maxGold = v[23]; this.maxHit = v[24];
+        this.maxBlock = v[25]; this.maxPlays = v[26]; this.maxPoison = v[27]; this.maxBurn = v[28];
+        this.deck = deck; this.relics = rel;
+        this.GenMap();
+        this.row = v[11]; this.col = v[12];
+        if (this.row >= 0 && (this.col < 0 || this.col >= Cols)) { return false; }
+        return true;
+    }
+}
+
+// ------------------------------------------------------------------ 机器人：整局自动游玩（平衡验证）
+public class Bot {
+    public static bool verbose;
+    public static int playerSkill = 2;
+    public static int CardScore(Run r, int code) {
+        CardDef d = Db.Of(code);
+        int s = d.rarity * 3 + ((code & 1) == 1 ? 2 : 0);
+        if (d.owner == r.hero) { s = s + 3; }
+        if (d.type == CType.Power) { s = s + 2; }
+        if (d.type == CType.Curse) { s = -20; }
+        if (d.rarity == 0) { s = s - 4; }
+        return s;
+    }
+    // 返回 0 胜 / 1 负；killer 写进 run
+    public static void PlayRun(Run r, int playerSkill, KRng choice) {
+        int guard = 0;
+        while (!r.over && guard < 200) {
+            guard = guard + 1;
+            // 选下一个节点
+            int nextRow = r.row + 1;
+            int pick = -1; int bestS = -999;
+            if (nextRow >= Run.Rows) { pick = 0; }
+            else {
+                for (int c = 0; c < Run.Cols; c = c + 1) {
+                    if (!r.Reachable(nextRow, c)) { continue; }
+                    int t = r.NodeAt(nextRow, c);
+                    double hpPct = (double)r.hp / r.maxHp;
+                    int s = 0;
+                    if (t == Node.Rest) { s = hpPct < 0.5 ? 30 : 6; }
+                    else if (t == Node.Elite) { s = hpPct > 0.7 ? 22 : -10; }
+                    else if (t == Node.Shop) { s = r.gold >= 140 ? 20 : 2; }
+                    else if (t == Node.Treasure) { s = 25; }
+                    else if (t == Node.Event) { s = 10; }
+                    else { s = hpPct > 0.4 ? 12 : 4; }
+                    s = s + choice.Range(6);
+                    if (s > bestS) { bestS = s; pick = c; }
+                }
+            }
+            r.row = nextRow; r.col = pick;
+            int node = r.CurrentNode();
+            if (Bot.verbose) { Console.WriteLine("  act " + Convert.ToString(r.act) + " row " + Convert.ToString(r.row) + " col " + Convert.ToString(pick) + " " + Node.Name(node) + " hp " + Convert.ToString(r.hp) + "/" + Convert.ToString(r.maxHp) + " gold " + Convert.ToString(r.gold) + " deck " + Convert.ToString(r.deck.Count)); }
+            r.floors = r.floors + 1;
+            if (node == Node.Fight || node == Node.Elite || node == Node.Boss) { Bot.Fight(r, node, playerSkill, choice); }
+            else if (node == Node.Rest) {
+                if (r.hp < r.maxHp * 55 / 100) { r.hp = r.hp + r.RestHeal(); }
+                else { Bot.UpgradeBest(r); }
+            }
+            else if (node == Node.Treasure) { r.GainRelic(r.RollRelic(choice.Range(100) < 70 ? 0 : 1)); }
+            else if (node == Node.Shop) {
+                r.GenShop();
+                for (int i = 0; i < r.shop.Count; i = i + 1) {
+                    ShopItem s = r.shop[i];
+                    if (s.kind == 1 && r.gold >= s.price) { r.Buy(i); }
+                }
+                for (int i = 0; i < r.shop.Count; i = i + 1) {
+                    ShopItem s = r.shop[i];
+                    if (s.kind == 2 && r.gold >= s.price) {
+                        r.Buy(i);
+                        int idx = Bot.WorstCard(r);
+                        if (idx >= 0) { r.ApplyPick(2, idx); }
+                    } else if (s.kind == 0 && !s.sold && Db.Of(s.value).rarity >= 2 && r.gold >= s.price + 20) { r.Buy(i); }
+                }
+            }
+            else if (node == Node.Event) {
+                int e = r.PickEvent();
+                List<string> opts = r.EventOptions(e);
+                List<int> ok = new List<int>();
+                for (int i = 0; i < opts.Count; i = i + 1) { if (Txt.First(opts[i]) != "×") { ok.Add(i); } }
+                int o = ok[choice.Range(ok.Count)];
+                if (r.hp < r.maxHp / 3 && e == 9) { o = 1; }
+                r.ResolveEvent(e, o);
+                if (r.pendingPick > 0) {
+                    int idx = r.pendingPick == 2 ? Bot.WorstCard(r) : Bot.BestUpgradable(r);
+                    if (r.pendingPick == 3 || r.pendingPick == 4) { idx = r.pendingPick == 3 ? Bot.BestCard(r) : Bot.WorstCard(r); }
+                    if (idx >= 0) { r.ApplyPick(r.pendingPick, idx); }
+                    r.pendingPick = 0;
+                }
+                if (r.pendingEliteFight) { r.pendingEliteFight = false; Bot.Fight(r, Node.Elite, playerSkill, choice); }
+            }
+            if (r.over) { return; }
+            if (r.row >= Run.Rows) {
+                // 首领后：下一幕
+                r.act = r.act + 1;
+                r.hp = r.maxHp;
+                r.GenMap();
+            }
+        }
+    }
+    static void Fight(Run r, int node, int playerSkill, KRng choice) {
+        Battle b = r.MakeBattle(node);
+        int foeSkill = node == Node.Boss ? 2 : 1;
+        int guard = 0;
+        while (b.winner < 0 && guard < 1500) {
+            guard = guard + 1;
+            int sk = b.turn == 0 ? playerSkill : foeSkill;
+            int p = b.AiPick(b.turn, sk);
+            if (p >= 0) { b.Play(b.turn, p); } else { b.EndTurn(); }
+            b.evs.Clear();
+            if (b.round > 60) { b.f[0].hp = 0; b.winner = 1; }
+        }
+        r.AfterBattle(b);
+        if (r.over) { return; }
+        r.AddGold(r.rewardGold);
+        if (r.rewardRelic >= 0) { r.GainRelic(r.rewardRelic); }
+        if (r.bossRelics.Count > 0) { r.GainRelic(r.bossRelics[choice.Range(r.bossRelics.Count)]); }
+        int best = -1; int bs = 4;
+        for (int i = 0; i < r.rewardCards.Count; i = i + 1) {
+            int s = Bot.CardScore(r, r.rewardCards[i]) - (r.deck.Count > 22 ? 4 : 0);
+            if (s > bs) { bs = s; best = i; }
+        }
+        if (best >= 0) { r.deck.Add(r.rewardCards[best]); }
+    }
+    static int WorstCard(Run r) {
+        int w = -1; int ws = 999;
+        for (int i = 0; i < r.deck.Count; i = i + 1) { int s = Bot.CardScore(r, r.deck[i]); if (s < ws) { ws = s; w = i; } }
+        return w;
+    }
+    static int BestCard(Run r) {
+        int w = -1; int ws = -999;
+        for (int i = 0; i < r.deck.Count; i = i + 1) { int s = Bot.CardScore(r, r.deck[i]); if (s > ws) { ws = s; w = i; } }
+        return w;
+    }
+    static int BestUpgradable(Run r) {
+        int w = -1; int ws = -999;
+        for (int i = 0; i < r.deck.Count; i = i + 1) { if (!r.CanUpgrade(r.deck[i])) { continue; } int s = Bot.CardScore(r, r.deck[i]); if (s > ws) { ws = s; w = i; } }
+        return w;
+    }
+    static void UpgradeBest(Run r) { int i = Bot.BestUpgradable(r); if (i >= 0) { r.Upgrade(i); } }
+
+    // 汇总：每位斗士 N 局
+    public static void Simulate(int n, int asc) {
+        Console.WriteLine("== 平衡模拟 升阶 " + Convert.ToString(asc) + " · 每位斗士 " + Convert.ToString(n) + " 局（玩家 AI 档位 " + Convert.ToString(Bot.playerSkill) + "）");
+        for (int hero = 0; hero < Db.PlayableHeroes; hero = hero + 1) {
+            int wins = 0; int floors = 0; int acts = 0; int fights = 0; int turns = 0;
+            List<string> killers = new List<string>(); List<int> kc = new List<int>();
+            int firstFightLoss = 0; int act1Clear = 0;
+            KRng choice = new KRng(1234 + hero * 31 + asc);
+            for (int g = 0; g < n; g = g + 1) {
+                Run r = new Run();
+                r.Start(hero, asc, 1000 + g * 7717 + hero * 31 + asc * 3, false);
+                Bot.PlayRun(r, Bot.playerSkill, choice);
+                if (r.won) { wins = wins + 1; }
+                floors = floors + r.floors; acts = acts + r.act + 1; fights = fights + r.fights; turns = turns + r.turnsTotal;
+                if (r.bosses >= 1) { act1Clear = act1Clear + 1; }
+                if (!r.won && r.fights <= 1) { firstFightLoss = firstFightLoss + 1; }
+                if (!r.won) {
+                    int k = -1;
+                    for (int q = 0; q < killers.Count; q = q + 1) { if (killers[q] == r.killer) { k = q; } }
+                    if (k < 0) { killers.Add(r.killer); kc.Add(1); } else { kc[k] = kc[k] + 1; }
+                }
+            }
+            string top = "";
+            for (int t = 0; t < 2; t = t + 1) {
+                int bi = -1;
+                for (int i = 0; i < kc.Count; i = i + 1) { if (kc[i] > 0 && (bi < 0 || kc[i] > kc[bi])) { bi = i; } }
+                if (bi >= 0) { top = top + killers[bi] + "×" + Convert.ToString(kc[bi]) + " "; kc[bi] = 0; }
+            }
+            Console.WriteLine(Db.Hero(hero).name + " | 胜率 " + Convert.ToString(wins * 100 / n) + "% | 过第一幕 " + Convert.ToString(act1Clear * 100 / n)
+                + "% | 首战即败 " + Convert.ToString(firstFightLoss) + " | 平均层数 " + Convert.ToString(floors / n) + " | 平均战斗 " + Convert.ToString(fights / n)
+                + " | 每战回合 " + Convert.ToString(fights > 0 ? turns * 10 / fights / 10.0 : 0) + " | 主要死因 " + top);
+        }
+    }
+}

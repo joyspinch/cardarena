@@ -1,4 +1,4 @@
 name = cardarena
 type = gui
-entry = src/main.zan
+entry = src/CaApp.zan
 target = exe

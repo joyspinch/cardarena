@@ -1,3 +1,5 @@
+> ⚠️ 本文描述的是 v1（旧版）。v2 已原创化重写，现行说明见 [README.md](README.md)，旧源码在 `legacy/src-v1/`。
+
 # 卡牌竞技 —— 回合制卡牌对战（人 vs AI）
 
 > 交付标准见 zan-lang 仓库的 `docs/REAL_GAME_STANDARD.md`（真实位图资产 /

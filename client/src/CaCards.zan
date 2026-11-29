@@ -1,0 +1,486 @@
+using System;
+using System.Collections.Generic;
+using Kit;
+
+// 星砂竞技场 · 内容数据：卡牌（声明式效果）、斗士 / 首领、遗物。
+// 牌组里的一张牌用「卡码」表示：code = id * 2 + (已升级 ? 1 : 0)。
+
+public class Op {
+    public const int Dmg = 1; public const int Hits = 2; public const int Block = 3; public const int Draw = 4;
+    public const int Energy = 5; public const int Heal = 6; public const int Burn = 7; public const int Weak = 8;
+    public const int Vuln = 9; public const int Str = 10; public const int Thorns = 11; public const int DmgBlock = 12;
+    public const int Exhaust = 13; public const int SelfDmg = 14; public const int HitsSecrets = 15; public const int Poison = 16;
+    public const int Retain = 17; public const int XHits = 18; public const int Combo = 19; public const int BlockX2 = 20;
+    public const int EnergyNext = 21; public const int DrawNext = 22; public const int AddCard = 23; public const int PoisonX2 = 24;
+    public const int Detonate = 25; public const int Cleanse = 26; public const int Dex = 27;
+    public const int PowStr = 28; public const int PowBlock = 29; public const int PowPoison = 30; public const int PowDraw = 31;
+    public const int PowTurret = 32; public const int PowKeepBlock = 33; public const int PowComboBlock = 34; public const int PowBurn = 35;
+    public const int PowThorns = 36; public const int PowEnergy = 37; public const int PowArcane = 38;
+    public const int DrawnEnergy = 39; public const int DrawnDraw = 40; public const int Unplayable = 41; public const int EndTurnHurt = 42;
+    public const int BlockPerHand = 43; public const int DmgMissing = 44; public const int DmgPoisoned = 45; public const int StrDown = 46;
+    public const int ArmorBreak = 47; public const int PowBlade = 48;
+}
+
+public class CType {
+    public const int Attack = 0; public const int Guard = 1; public const int Arcane = 2; public const int Power = 3; public const int Curse = 4;
+    public static string Name(int t) {
+        string[] n = new string[] { Tr.T("ctype.attack", "攻击"), Tr.T("ctype.guard", "守护"), Tr.T("ctype.arcane", "秘术"), Tr.T("ctype.power", "阵式"), Tr.T("ctype.curse", "诅咒") };
+        return n[t];
+    }
+}
+
+public class Icon {
+    public const int Sword = 0; public const int Shield = 1; public const int Flame = 2; public const int Star = 3;
+    public const int Leaf = 4; public const int Gear = 5; public const int Drop = 6; public const int Eye = 7;
+    public const int Bolt = 8; public const int Fist = 9; public const int Wind = 10; public const int Fang = 11; public const int Crown = 12;
+    public const int Bubble = 13; public const int Moon = 14; public const int Hammer = 15; public const int Heart = 16; public const int Orb = 17; public const int Skull = 18; public const int Clock = 19;
+}
+
+public class CardDef {
+    public int id; public string name; public string zh; public int cost; public int type; public int rarity; public int owner; public int icon;
+    public int[] ops; public int[] upOps; public int upCost;
+    // rarity: 0 基础 1 普通 2 稀有 3 传说 4 专属(签名) 5 特殊（衍生 / 诅咒 / 敌方）
+    public CardDef(int id, string name, int cost, int type, int rarity, int owner, int icon, int[] ops) {
+        this.id = id; this.name = name; this.cost = cost; this.type = type; this.rarity = rarity; this.owner = owner; this.icon = icon; this.ops = ops;
+        this.BuildUpgrade();
+    }
+    public int[] OpsFor(bool up) { return up ? this.upOps : this.ops; }
+    public int CostFor(bool up) { return up ? this.upCost : this.cost; }
+    public bool Obtainable() { return this.rarity >= 1 && this.rarity <= 3 && this.owner < 6; }
+    public static bool Has(int[] ops, int op) { for (int i = 0; i + 1 < ops.Length; i = i + 2) { if (ops[i] == op) { return true; } } return false; }
+    public static int Val(int[] ops, int op) { for (int i = 0; i + 1 < ops.Length; i = i + 2) { if (ops[i] == op) { return ops[i + 1]; } } return 0; }
+
+    static bool Scalable(int op) {
+        return op == Op.Dmg || op == Op.Block || op == Op.Poison || op == Op.Burn || op == Op.Heal || op == Op.Weak || op == Op.Vuln
+            || op == Op.Str || op == Op.Thorns || op == Op.Dex || op == Op.PowStr || op == Op.PowBlock || op == Op.PowPoison
+            || op == Op.PowTurret || op == Op.PowComboBlock || op == Op.PowBurn || op == Op.PowThorns || op == Op.PowArcane
+            || op == Op.Detonate || op == Op.BlockPerHand || op == Op.DmgPoisoned || op == Op.StrDown || op == Op.Combo;
+    }
+    static int Inc(int op, int v) {
+        if (op == Op.Weak || op == Op.Vuln || op == Op.Str || op == Op.Dex || op == Op.PowStr || op == Op.PowComboBlock || op == Op.Detonate
+            || op == Op.BlockPerHand || op == Op.StrDown || op == Op.Combo || op == Op.PowArcane) { return 1; }
+        int d = (v + 2) / 3;
+        if (d < 1) { d = 1; }
+        if (op == Op.Heal && d < 2) { d = 2; }
+        return d;
+    }
+    // 升级规则：可成长的数值约 +1/3；没有可成长数值的牌费用 -1；0 费牌则获得「保留」或多抽 1
+    void BuildUpgrade() {
+        this.upCost = this.cost;
+        int[] u = new int[this.ops.Length];
+        bool any = false;
+        for (int i = 0; i + 1 < this.ops.Length; i = i + 2) {
+            u[i] = this.ops[i]; u[i + 1] = this.ops[i + 1];
+            if (this.type != CType.Curse && CardDef.Scalable(this.ops[i])) { u[i + 1] = this.ops[i + 1] + CardDef.Inc(this.ops[i], this.ops[i + 1]); any = true; }
+        }
+        if (this.type == CType.Curse) { this.upOps = u; return; }
+        if (!any) {
+            if (this.cost > 0) { this.upCost = this.cost - 1; }
+            else if (!CardDef.Has(this.ops, Op.Retain)) {
+                int[] v = new int[u.Length + 2];
+                for (int i = 0; i < u.Length; i = i + 1) { v[i] = u[i]; }
+                v[u.Length] = Op.Retain; v[u.Length + 1] = 1;
+                u = v;
+            } else {
+                for (int i = 0; i + 1 < u.Length; i = i + 2) { if (u[i] == Op.Draw || u[i] == Op.Energy || u[i] == Op.EnergyNext) { u[i + 1] = u[i + 1] + 1; break; } }
+            }
+        }
+        this.upOps = u;
+    }
+
+    public string Desc(bool up) { return CardDef.Describe(this.OpsFor(up)); }
+
+    static string N(int v) { return Convert.ToString(v); }
+    public static string Describe(int[] ops) {
+        List<string> parts = new List<string>();
+        int hits = 1; bool xh = false; int xplus = 0; string dmgMod = "";
+        for (int i = 0; i + 1 < ops.Length; i = i + 2) {
+            int op = ops[i]; int v = ops[i + 1];
+            if (op == Op.Hits) { hits = v; }
+            else if (op == Op.XHits) { xh = true; xplus = v; }
+            else if (op == Op.Combo) { dmgMod = Tr.F("op.combo", "（本回合每打出过 1 张牌 +{0}）", N(v)); }
+            else if (op == Op.DmgMissing) { dmgMod = Tr.F("op.dmgmissing", "（每损失 {0} 生命 +1）", N(v)); }
+            else if (op == Op.DmgPoisoned) { dmgMod = Tr.F("op.dmgpoisoned", "（对手中毒时 +{0}）", N(v)); }
+            else if (op == Op.HitsSecrets) { parts.Add(Tr.T("op.hitssecrets", "本回合每打出过 1 张秘术，多打 1 次")); }
+            else if (op == Op.Dmg) {
+                string s;
+                if (xh) { s = xplus > 0 ? Tr.F("op.dmg_xplus", "造成 {0} 点伤害 X+{1} 次", N(v), N(xplus)) : Tr.F("op.dmg_x", "造成 {0} 点伤害 X 次", N(v)); }
+                else if (hits > 1) { s = Tr.F("op.dmg_hits", "造成 {0} 点伤害 {1} 次", N(v), N(hits)); }
+                else { s = Tr.F("op.dmg", "造成 {0} 点伤害", N(v)); }
+                parts.Add(s + dmgMod);
+            }
+            else if (op == Op.Block) { parts.Add(Tr.F("op.block", "获得 {0} 护甲", N(v))); }
+            else if (op == Op.Draw) { parts.Add(Tr.F("op.draw", "抽 {0} 张牌", N(v))); }
+            else if (op == Op.Energy) { parts.Add(Tr.F("op.energy", "获得 {0} 能量", N(v))); }
+            else if (op == Op.Heal) { parts.Add(Tr.F("op.heal", "回复 {0} 生命", N(v))); }
+            else if (op == Op.Burn) { parts.Add(Tr.F("op.burn", "施加 {0} 层灼烧", N(v))); }
+            else if (op == Op.Weak) { parts.Add(Tr.F("op.weak", "施加 {0} 回合虚弱", N(v))); }
+            else if (op == Op.Vuln) { parts.Add(Tr.F("op.vuln", "施加 {0} 回合易伤", N(v))); }
+            else if (op == Op.Str) { parts.Add(Tr.F("op.str", "获得 {0} 力量", N(v))); }
+            else if (op == Op.Thorns) { parts.Add(Tr.F("op.thorns", "获得 {0} 荆棘", N(v))); }
+            else if (op == Op.DmgBlock) { parts.Add(v >= 2 ? Tr.T("op.dmgblock", "造成等同护甲的伤害") : Tr.T("op.dmgblock_half", "造成等同护甲一半的伤害")); }
+            else if (op == Op.SelfDmg) { parts.Add(Tr.F("op.selfdmg", "失去 {0} 生命", N(v))); }
+            else if (op == Op.Poison) { parts.Add(Tr.F("op.poison", "施加 {0} 层中毒", N(v))); }
+            else if (op == Op.BlockX2) { parts.Add(Tr.T("op.blockx2", "护甲翻倍")); }
+            else if (op == Op.EnergyNext) { parts.Add(Tr.F("op.energynext", "下回合 +{0} 能量", N(v))); }
+            else if (op == Op.DrawNext) { parts.Add(Tr.F("op.drawnext", "下回合多抽 {0} 张", N(v))); }
+            else if (op == Op.AddCard) { parts.Add(Tr.F("op.addcard", "加入 1 张「{0}」", Db.Card(v).name)); }
+            else if (op == Op.PoisonX2) { parts.Add(Tr.T("op.poisonx2", "对手中毒层数翻倍")); }
+            else if (op == Op.Detonate) { parts.Add(Tr.F("op.detonate", "引爆灼烧：每层造成 {0} 伤害", N(v))); }
+            else if (op == Op.Cleanse) { parts.Add(Tr.T("op.cleanse", "清除自身负面状态")); }
+            else if (op == Op.Dex) { parts.Add(Tr.F("op.dex", "获得 {0} 坚韧", N(v))); }
+            else if (op == Op.PowStr) { parts.Add(Tr.F("op.powstr", "每回合开始 +{0} 力量", N(v))); }
+            else if (op == Op.PowBlock) { parts.Add(Tr.F("op.powblock", "每回合开始 +{0} 护甲", N(v))); }
+            else if (op == Op.PowPoison) { parts.Add(Tr.F("op.powpoison", "每回合开始对手中毒 +{0}", N(v))); }
+            else if (op == Op.PowDraw) { parts.Add(Tr.F("op.powdraw", "每回合多抽 {0} 张", N(v))); }
+            else if (op == Op.PowTurret) { parts.Add(Tr.F("op.powturret", "召唤机关：每回合开始造成 {0} 伤害", N(v))); }
+            else if (op == Op.PowKeepBlock) { parts.Add(Tr.T("op.powkeepblock", "护甲不再于回合开始清空")); }
+            else if (op == Op.PowComboBlock) { parts.Add(Tr.F("op.powcomboblock", "每打出 1 张牌获得 {0} 护甲", N(v))); }
+            else if (op == Op.PowBurn) { parts.Add(Tr.F("op.powburn", "每回合开始对手灼烧 +{0}", N(v))); }
+            else if (op == Op.PowThorns) { parts.Add(Tr.F("op.powthorns", "永久荆棘 +{0}", N(v))); }
+            else if (op == Op.PowEnergy) { parts.Add(Tr.F("op.powenergy", "每回合 +{0} 能量", N(v))); }
+            else if (op == Op.PowArcane) { parts.Add(Tr.F("op.powarcane", "每打出秘术造成 {0} 伤害", N(v))); }
+            else if (op == Op.PowBlade) { parts.Add(Tr.F("op.powblade", "每回合开始加入 {0} 张「{1}」", N(v), Db.Card(Db.Blade).name)); }
+            else if (op == Op.DrawnEnergy) { parts.Add(Tr.F("op.drawnenergy", "抽到时 +{0} 能量", N(v))); }
+            else if (op == Op.DrawnDraw) { parts.Add(Tr.F("op.drawndraw", "抽到时再抽 {0} 张", N(v))); }
+            else if (op == Op.Unplayable) { parts.Add(Tr.T("op.unplayable", "无法打出")); }
+            else if (op == Op.EndTurnHurt) { parts.Add(Tr.F("op.endturnhurt", "回合结束仍在手中：失去 {0} 生命", N(v))); }
+            else if (op == Op.BlockPerHand) { parts.Add(Tr.F("op.blockperhand", "每张手牌获得 {0} 护甲", N(v))); }
+            else if (op == Op.StrDown) { parts.Add(Tr.F("op.strdown", "对手力量 -{0}", N(v))); }
+            else if (op == Op.ArmorBreak) { parts.Add(Tr.T("op.armorbreak", "击碎对手全部护甲")); }
+        }
+        if (CardDef.Has(ops, Op.Retain)) { parts.Add(Tr.T("kw.retain", "保留")); }
+        if (CardDef.Has(ops, Op.Exhaust)) { parts.Add(Tr.T("kw.exhaust", "消耗")); }
+        string sep = Tr.T("op.sep", "，");
+        string r = "";
+        for (int i = 0; i < parts.Count; i = i + 1) { r = r + (i > 0 ? sep : "") + parts[i]; }
+        return r;
+    }
+}
+
+public class HeroDef {
+    public int id; public string name; public string title; public int hp; public int color; public int color2;
+    public string passive; public string passiveDesc; public string bio; public int signature; public int[] starter; public int icon;
+    public HeroDef(int id, string name, string title, int hp, int c, int c2, string p, string pd, string bio, int sig, int[] starter, int icon) {
+        this.id = id; this.name = name; this.title = title; this.hp = hp; this.color = c; this.color2 = c2; this.passive = p; this.passiveDesc = pd;
+        this.bio = bio; this.signature = sig; this.starter = starter; this.icon = icon;
+    }
+}
+
+public class RelicDef {
+    public int id; public string name; public string desc; public int rarity; public int icon; public int color;
+    // rarity: 0 普通 1 稀有 2 首领 3 初始/特殊
+    public RelicDef(int id, string n, string d, int r, int icon, int col) { this.id = id; this.name = n; this.desc = d; this.rarity = r; this.icon = icon; this.color = col; }
+}
+
+public class R {   // 遗物编号
+    public const int Hourglass = 0; public const int Banner = 1; public const int StarVial = 2; public const int Tinder = 3; public const int Venom = 4;
+    public const int Compass = 5; public const int TwinPen = 6; public const int Bell = 7; public const int MossCloak = 8; public const int Shard = 9;
+    public const int Canary = 10; public const int BloodVial = 11; public const int Maul = 12; public const int Frost = 13; public const int GearHeart = 14;
+    public const int StarChart = 15; public const int CrownShard = 16; public const int MoltenCore = 17; public const int NightLamp = 18; public const int Quill = 19;
+    public const int Spikes = 20; public const int Boomerang = 21; public const int AlchPot = 22; public const int Seal = 23; public const int Medal = 24;
+    public const int Purse = 25; public const int Whetstone = 26; public const int Crest = 27; public const int Tome = 28; public const int Boots = 29;
+    public const int Guild = 30; public const int Contract = 31; public const int TimeSand = 32; public const int Calm = 33; public const int Mirror = 34;
+    public const int Count = 35;
+}
+
+public class Db {
+    static List<CardDef> cards;
+    static List<HeroDef> heroes;
+    static List<RelicDef> relics;
+    public const int PlayableHeroes = 6;
+    public const int Boss3 = 6; public const int Boss1 = 7; public const int Boss2 = 8; public const int EliteA = 9; public const int EliteB = 10; public const int Dummy = 11;
+    // 常用卡 id
+    public static int Strike; public static int Defend; public static int Blade; public static int Spark; public static int Bruise; public static int Doubt; public static int Ember;
+    public static int Kindle; public static int Fireball;
+
+    static int C(List<CardDef> l, string zh, string name, int cost, int type, int rarity, int owner, int icon, int[] ops) {
+        int id = l.Count;
+        CardDef d = new CardDef(id, name, cost, type, rarity, owner, icon, ops);
+        d.zh = zh;
+        l.Add(d);
+        return id;
+    }
+
+    public static List<CardDef> Cards() {
+        if (Db.cards != null) { return Db.cards; }
+        List<CardDef> c = new List<CardDef>();
+        Db.cards = c;
+        int A = CType.Attack; int G0 = CType.Guard; int S = CType.Arcane; int P = CType.Power; int K = CType.Curse;
+        // ---- 衍生 / 诅咒（先定义，供 AddCard 引用）
+        Db.Blade = Db.C(c, "飞刃", Tr.T("card.000.name", "飞刃"), 0, A, 5, -1, Icon.Fang, new int[] { Op.Dmg, 3, Op.Exhaust, 1 });
+        Db.Spark = Db.C(c, "火花", Tr.T("card.001.name", "火花"), 0, S, 5, -1, Icon.Bolt, new int[] { Op.Dmg, 2, Op.Draw, 1, Op.Exhaust, 1 });
+        Db.Bruise = Db.C(c, "淤伤", Tr.T("card.002.name", "淤伤"), -2, K, 5, -1, Icon.Skull, new int[] { Op.Unplayable, 1 });
+        Db.Doubt = Db.C(c, "疑云", Tr.T("card.003.name", "疑云"), -2, K, 5, -1, Icon.Skull, new int[] { Op.Unplayable, 1, Op.EndTurnHurt, 1 });
+        Db.Ember = Db.C(c, "残火", Tr.T("card.004.name", "残火"), -2, K, 5, -1, Icon.Flame, new int[] { Op.Unplayable, 1, Op.EndTurnHurt, 2 });
+        // ---- 中立
+        Db.Strike = Db.C(c, "斩击", Tr.T("card.005.name", "斩击"), 1, A, 0, -1, Icon.Sword, new int[] { Op.Dmg, 6 });
+        Db.Defend = Db.C(c, "格挡", Tr.T("card.006.name", "格挡"), 1, G0, 0, -1, Icon.Shield, new int[] { Op.Block, 5 });
+        Db.C(c, "重劈", Tr.T("card.007.name", "重劈"), 2, A, 1, -1, Icon.Sword, new int[] { Op.Dmg, 12 });
+        Db.C(c, "双刃", Tr.T("card.008.name", "双刃"), 1, A, 1, -1, Icon.Fang, new int[] { Op.Hits, 2, Op.Dmg, 4 });
+        Db.C(c, "战吼", Tr.T("card.009.name", "战吼"), 1, S, 1, -1, Icon.Fist, new int[] { Op.Str, 2 });
+        Db.C(c, "凝神", Tr.T("card.010.name", "凝神"), 0, S, 1, -1, Icon.Eye, new int[] { Op.Draw, 2, Op.Exhaust, 1 });
+        Db.Fireball = Db.C(c, "火球", Tr.T("card.011.name", "火球"), 2, S, 1, -1, Icon.Flame, new int[] { Op.Dmg, 8, Op.Burn, 2 });
+        Db.C(c, "看破", Tr.T("card.012.name", "看破"), 1, S, 1, -1, Icon.Eye, new int[] { Op.Vuln, 2, Op.Draw, 1 });
+        Db.C(c, "愈泉", Tr.T("card.013.name", "愈泉"), 1, S, 1, -1, Icon.Drop, new int[] { Op.Heal, 7, Op.Exhaust, 1 });
+        Db.C(c, "横扫", Tr.T("card.014.name", "横扫"), 1, A, 1, -1, Icon.Wind, new int[] { Op.Dmg, 7 });
+        Db.C(c, "突刺", Tr.T("card.015.name", "突刺"), 0, A, 1, -1, Icon.Fang, new int[] { Op.Dmg, 4 });
+        Db.C(c, "饮血刃", Tr.T("card.016.name", "饮血刃"), 2, A, 2, -1, Icon.Drop, new int[] { Op.Dmg, 8, Op.Heal, 4 });
+        Db.C(c, "狂怒", Tr.T("card.017.name", "狂怒"), 1, S, 2, -1, Icon.Fist, new int[] { Op.SelfDmg, 3, Op.Str, 3 });
+        Db.C(c, "碎甲击", Tr.T("card.018.name", "碎甲击"), 2, A, 1, -1, Icon.Bolt, new int[] { Op.Dmg, 7, Op.Vuln, 2 });
+        Db.C(c, "衰咒", Tr.T("card.019.name", "衰咒"), 1, S, 1, -1, Icon.Eye, new int[] { Op.Weak, 3 });
+        Db.C(c, "风暴连击", Tr.T("card.020.name", "风暴连击"), 3, A, 2, -1, Icon.Wind, new int[] { Op.Hits, 4, Op.Dmg, 5 });
+        Db.C(c, "背水", Tr.T("card.021.name", "背水"), 0, G0, 2, -1, Icon.Shield, new int[] { Op.Block, 4, Op.Energy, 1, Op.Exhaust, 1 });
+        Db.C(c, "振奋", Tr.T("card.022.name", "振奋"), 1, S, 2, -1, Icon.Fist, new int[] { Op.Str, 1, Op.Draw, 1 });
+        Db.C(c, "冲撞", Tr.T("card.023.name", "冲撞"), 2, A, 1, -1, Icon.Hammer, new int[] { Op.Dmg, 8, Op.Block, 6 });
+        Db.C(c, "锋芒", Tr.T("card.024.name", "锋芒"), 0, A, 1, -1, Icon.Sword, new int[] { Op.Dmg, 4, Op.Weak, 1, Op.Exhaust, 1 });
+        Db.C(c, "急救", Tr.T("card.025.name", "急救"), 1, S, 1, -1, Icon.Heart, new int[] { Op.Heal, 4, Op.Draw, 1, Op.Exhaust, 1 });
+        Db.C(c, "坚定", Tr.T("card.026.name", "坚定"), 1, G0, 2, -1, Icon.Shield, new int[] { Op.Block, 6, Op.Cleanse, 1 });
+        Db.C(c, "破釜", Tr.T("card.027.name", "破釜"), 0, S, 3, -1, Icon.Fist, new int[] { Op.SelfDmg, 6, Op.Energy, 2, Op.Str, 1, Op.Exhaust, 1 });
+        Db.C(c, "预备", Tr.T("card.028.name", "预备"), 1, G0, 1, -1, Icon.Shield, new int[] { Op.Block, 5, Op.EnergyNext, 1 });
+        Db.C(c, "旋风斩", Tr.T("card.029.name", "旋风斩"), -1, A, 3, -1, Icon.Wind, new int[] { Op.XHits, 0, Op.Dmg, 5 });
+        Db.C(c, "绝地反击", Tr.T("card.030.name", "绝地反击"), 2, A, 3, -1, Icon.Fist, new int[] { Op.DmgMissing, 3, Op.Dmg, 6 });
+        Db.C(c, "全神贯注", Tr.T("card.031.name", "全神贯注"), 1, S, 2, -1, Icon.Eye, new int[] { Op.Draw, 4, Op.Exhaust, 1 });
+        Db.C(c, "斗志", Tr.T("card.032.name", "斗志"), 2, P, 3, -1, Icon.Fist, new int[] { Op.PowStr, 1 });
+        // ---- 绯罗（0）：灼烧 / 力量 / 以血换力
+        int f = 0;
+        Db.C(c, "炎舞斩", Tr.T("card.033.name", "炎舞斩"), 2, A, 4, f, Icon.Flame, new int[] { Op.Dmg, 9, Op.Burn, 3 });
+        Db.C(c, "烈焰斩", Tr.T("card.034.name", "烈焰斩"), 1, A, 1, f, Icon.Flame, new int[] { Op.Dmg, 6, Op.Burn, 1 });
+        Db.Kindle = Db.C(c, "余烬", Tr.T("card.035.name", "余烬"), 1, S, 1, f, Icon.Flame, new int[] { Op.Burn, 4 });
+        Db.C(c, "燎原", Tr.T("card.036.name", "燎原"), 2, S, 3, f, Icon.Flame, new int[] { Op.Detonate, 2 });
+        Db.C(c, "爆燃", Tr.T("card.037.name", "爆燃"), 0, A, 1, f, Icon.Flame, new int[] { Op.Dmg, 3, Op.Burn, 2, Op.Exhaust, 1 });
+        Db.C(c, "焚身", Tr.T("card.038.name", "焚身"), 0, S, 1, f, Icon.Heart, new int[] { Op.SelfDmg, 3, Op.Energy, 2 });
+        Db.C(c, "火之心", Tr.T("card.039.name", "火之心"), 1, P, 3, f, Icon.Flame, new int[] { Op.PowBurn, 2 });
+        Db.C(c, "炽刃", Tr.T("card.040.name", "炽刃"), 2, A, 1, f, Icon.Sword, new int[] { Op.Dmg, 14, Op.SelfDmg, 2 });
+        Db.C(c, "熔火护盾", Tr.T("card.041.name", "熔火护盾"), 1, G0, 1, f, Icon.Shield, new int[] { Op.Block, 7, Op.Burn, 2 });
+        Db.C(c, "赤炎连斩", Tr.T("card.042.name", "赤炎连斩"), 2, A, 2, f, Icon.Wind, new int[] { Op.Hits, 3, Op.Dmg, 4, Op.Burn, 1 });
+        Db.C(c, "狂炎", Tr.T("card.043.name", "狂炎"), 2, P, 3, f, Icon.Fist, new int[] { Op.PowStr, 1, Op.SelfDmg, 4 });
+        Db.C(c, "余火重生", Tr.T("card.044.name", "余火重生"), 1, S, 2, f, Icon.Heart, new int[] { Op.Heal, 6, Op.Burn, 2, Op.Exhaust, 1 });
+        Db.C(c, "火种", Tr.T("card.045.name", "火种"), 0, S, 1, f, Icon.Flame, new int[] { Op.Burn, 2, Op.Draw, 1 });
+        Db.C(c, "焦土", Tr.T("card.046.name", "焦土"), 2, A, 2, f, Icon.Hammer, new int[] { Op.Dmg, 10, Op.Vuln, 1 });
+        Db.C(c, "怒火", Tr.T("card.047.name", "怒火"), 1, A, 2, f, Icon.Fist, new int[] { Op.DmgMissing, 4, Op.Dmg, 5 });
+        Db.C(c, "涅槃", Tr.T("card.048.name", "涅槃"), 3, S, 3, f, Icon.Flame, new int[] { Op.Burn, 8, Op.Heal, 8, Op.Exhaust, 1 });
+        Db.C(c, "炎息", Tr.T("card.049.name", "炎息"), 1, G0, 2, f, Icon.Shield, new int[] { Op.Block, 6, Op.Thorns, 2, Op.Burn, 1 });
+        // ---- 岩叔（1）：护甲 / 坚韧 / 以盾为矛
+        f = 1;
+        Db.C(c, "岩盾猛击", Tr.T("card.050.name", "岩盾猛击"), 1, A, 4, f, Icon.Shield, new int[] { Op.DmgBlock, 2 });
+        Db.C(c, "砂岩盾", Tr.T("card.051.name", "砂岩盾"), 1, G0, 1, f, Icon.Shield, new int[] { Op.Block, 8 });
+        Db.C(c, "坚守", Tr.T("card.052.name", "坚守"), 2, G0, 2, f, Icon.Shield, new int[] { Op.Block, 13 });
+        Db.C(c, "盾墙", Tr.T("card.053.name", "盾墙"), 2, P, 3, f, Icon.Shield, new int[] { Op.PowKeepBlock, 1 });
+        Db.C(c, "磐石意志", Tr.T("card.054.name", "磐石意志"), 1, P, 2, f, Icon.Hammer, new int[] { Op.Dex, 2 });
+        Db.C(c, "反击架势", Tr.T("card.055.name", "反击架势"), 1, G0, 1, f, Icon.Fang, new int[] { Op.Block, 4, Op.Thorns, 3 });
+        Db.C(c, "加固", Tr.T("card.056.name", "加固"), 1, S, 2, f, Icon.Shield, new int[] { Op.BlockX2, 1, Op.Exhaust, 1 });
+        Db.C(c, "冲锋", Tr.T("card.057.name", "冲锋"), 1, A, 1, f, Icon.Hammer, new int[] { Op.Dmg, 5, Op.Block, 5 });
+        Db.C(c, "层岩", Tr.T("card.058.name", "层岩"), 1, G0, 2, f, Icon.Shield, new int[] { Op.BlockPerHand, 2 });
+        Db.C(c, "挑衅", Tr.T("card.059.name", "挑衅"), 0, G0, 1, f, Icon.Eye, new int[] { Op.Block, 3, Op.Weak, 1 });
+        Db.C(c, "盾舞", Tr.T("card.060.name", "盾舞"), 2, P, 3, f, Icon.Shield, new int[] { Op.PowBlock, 4 });
+        Db.C(c, "碎骨重锤", Tr.T("card.061.name", "碎骨重锤"), 2, A, 1, f, Icon.Hammer, new int[] { Op.Dmg, 11, Op.Vuln, 1 });
+        Db.C(c, "坚壁清野", Tr.T("card.062.name", "坚壁清野"), 1, G0, 1, f, Icon.Shield, new int[] { Op.Block, 6, Op.Draw, 1 });
+        Db.C(c, "不动如山", Tr.T("card.063.name", "不动如山"), 3, G0, 2, f, Icon.Hammer, new int[] { Op.Block, 22, Op.Retain, 1 });
+        Db.C(c, "卸力", Tr.T("card.064.name", "卸力"), 1, G0, 2, f, Icon.Shield, new int[] { Op.Block, 7, Op.StrDown, 1 });
+        Db.C(c, "守卫誓言", Tr.T("card.065.name", "守卫誓言"), 0, G0, 1, f, Icon.Shield, new int[] { Op.Block, 4 });
+        Db.C(c, "破阵", Tr.T("card.066.name", "破阵"), 1, A, 2, f, Icon.Hammer, new int[] { Op.ArmorBreak, 1, Op.Dmg, 6 });
+        // ---- 夜雀（2）：连击 / 0 费 / 飞刃
+        f = 2;
+        Db.C(c, "影袭", Tr.T("card.067.name", "影袭"), 1, A, 4, f, Icon.Fang, new int[] { Op.Hits, 3, Op.Dmg, 3, Op.Draw, 1 });
+        Db.C(c, "分影", Tr.T("card.068.name", "分影"), 1, S, 1, f, Icon.Fang, new int[] { Op.AddCard, Db.Blade, Op.AddCard, Db.Blade });
+        Db.C(c, "连刺", Tr.T("card.069.name", "连刺"), 0, A, 1, f, Icon.Fang, new int[] { Op.Combo, 2, Op.Dmg, 2 });
+        Db.C(c, "残影", Tr.T("card.070.name", "残影"), 1, G0, 1, f, Icon.Wind, new int[] { Op.Block, 5, Op.DrawNext, 1 });
+        Db.C(c, "暗袭", Tr.T("card.071.name", "暗袭"), 2, A, 2, f, Icon.Fang, new int[] { Op.Combo, 3, Op.Dmg, 8 });
+        Db.C(c, "刀阵", Tr.T("card.072.name", "刀阵"), 1, P, 3, f, Icon.Fang, new int[] { Op.PowBlade, 1 });
+        Db.C(c, "毒匕", Tr.T("card.073.name", "毒匕"), 1, A, 1, f, Icon.Bubble, new int[] { Op.Dmg, 4, Op.Poison, 3 });
+        Db.C(c, "预判", Tr.T("card.074.name", "预判"), 0, S, 1, f, Icon.Eye, new int[] { Op.Draw, 1, Op.Retain, 1 });
+        Db.C(c, "残像", Tr.T("card.075.name", "残像"), 1, P, 2, f, Icon.Wind, new int[] { Op.PowComboBlock, 1 });
+        Db.C(c, "刃雨", Tr.T("card.076.name", "刃雨"), -1, A, 2, f, Icon.Fang, new int[] { Op.XHits, 0, Op.Dmg, 4 });
+        Db.C(c, "抽刀", Tr.T("card.077.name", "抽刀"), 1, A, 2, f, Icon.Sword, new int[] { Op.Dmg, 8, Op.DrawnDraw, 1 });
+        Db.C(c, "影缚", Tr.T("card.078.name", "影缚"), 1, S, 1, f, Icon.Moon, new int[] { Op.Weak, 2, Op.Draw, 1 });
+        Db.C(c, "断影", Tr.T("card.079.name", "断影"), 2, A, 3, f, Icon.Fang, new int[] { Op.Combo, 4, Op.Dmg, 5 });
+        Db.C(c, "瞬身", Tr.T("card.080.name", "瞬身"), 0, G0, 1, f, Icon.Wind, new int[] { Op.Block, 3, Op.Draw, 1, Op.Exhaust, 1 });
+        Db.C(c, "蓄势", Tr.T("card.081.name", "蓄势"), 1, S, 2, f, Icon.Clock, new int[] { Op.EnergyNext, 2, Op.DrawNext, 1 });
+        Db.C(c, "千刃乱舞", Tr.T("card.082.name", "千刃乱舞"), 3, A, 3, f, Icon.Fang, new int[] { Op.Hits, 6, Op.Dmg, 3 });
+        Db.C(c, "夜雾", Tr.T("card.083.name", "夜雾"), 1, G0, 2, f, Icon.Moon, new int[] { Op.Block, 4, Op.AddCard, Db.Blade });
+        // ---- 澜（3）：秘术 / 能量 / X 费 / 保留
+        f = 3;
+        Db.C(c, "星陨", Tr.T("card.084.name", "星陨"), 3, S, 4, f, Icon.Star, new int[] { Op.Dmg, 15, Op.Vuln, 2 });
+        Db.C(c, "星屑", Tr.T("card.085.name", "星屑"), 1, S, 1, f, Icon.Star, new int[] { Op.Dmg, 6, Op.Draw, 1 });
+        Db.C(c, "流星雨", Tr.T("card.086.name", "流星雨"), 2, S, 2, f, Icon.Star, new int[] { Op.Hits, 3, Op.Dmg, 4, Op.Weak, 1 });
+        Db.C(c, "星砂涌动", Tr.T("card.087.name", "星砂涌动"), 0, S, 2, f, Icon.Bolt, new int[] { Op.Energy, 2, Op.Exhaust, 1 });
+        Db.C(c, "星涡", Tr.T("card.088.name", "星涡"), -1, S, 3, f, Icon.Orb, new int[] { Op.XHits, 0, Op.Dmg, 7 });
+        Db.C(c, "观星", Tr.T("card.089.name", "观星"), 1, S, 1, f, Icon.Eye, new int[] { Op.Draw, 3 });
+        Db.C(c, "星辉护罩", Tr.T("card.090.name", "星辉护罩"), 1, G0, 1, f, Icon.Orb, new int[] { Op.Block, 7, Op.Retain, 1 });
+        Db.C(c, "潮汐", Tr.T("card.091.name", "潮汐"), 3, P, 3, f, Icon.Moon, new int[] { Op.PowEnergy, 1 });
+        Db.C(c, "星图", Tr.T("card.092.name", "星图"), 2, P, 2, f, Icon.Star, new int[] { Op.PowDraw, 1 });
+        Db.C(c, "流光", Tr.T("card.093.name", "流光"), 0, S, 1, f, Icon.Star, new int[] { Op.Dmg, 4, Op.Retain, 1 });
+        Db.C(c, "聚能", Tr.T("card.094.name", "聚能"), 1, S, 1, f, Icon.Orb, new int[] { Op.EnergyNext, 2, Op.Retain, 1 });
+        Db.C(c, "超新星", Tr.T("card.095.name", "超新星"), 4, S, 3, f, Icon.Star, new int[] { Op.Dmg, 26, Op.Retain, 1 });
+        Db.C(c, "星环", Tr.T("card.096.name", "星环"), 2, G0, 2, f, Icon.Orb, new int[] { Op.Block, 10, Op.DrawNext, 1 });
+        Db.C(c, "彗尾", Tr.T("card.097.name", "彗尾"), 1, A, 2, f, Icon.Star, new int[] { Op.Dmg, 7, Op.DrawnEnergy, 1 });
+        Db.C(c, "虚空凝视", Tr.T("card.098.name", "虚空凝视"), 1, S, 1, f, Icon.Eye, new int[] { Op.Vuln, 3 });
+        Db.C(c, "星核", Tr.T("card.099.name", "星核"), 2, P, 3, f, Icon.Orb, new int[] { Op.PowArcane, 3 });
+        // ---- 苔婆（4）：中毒 / 回复 / 荆棘
+        f = 4;
+        Db.C(c, "荆棘缠绕", Tr.T("card.100.name", "荆棘缠绕"), 1, S, 4, f, Icon.Leaf, new int[] { Op.Thorns, 4, Op.Weak, 2 });
+        Db.C(c, "孢子", Tr.T("card.101.name", "孢子"), 1, S, 1, f, Icon.Bubble, new int[] { Op.Poison, 5 });
+        Db.C(c, "毒藤鞭", Tr.T("card.102.name", "毒藤鞭"), 1, A, 1, f, Icon.Leaf, new int[] { Op.Dmg, 5, Op.Poison, 2 });
+        Db.C(c, "藤甲", Tr.T("card.103.name", "藤甲"), 1, G0, 1, f, Icon.Leaf, new int[] { Op.Block, 6, Op.Heal, 2 });
+        Db.C(c, "腐蚀", Tr.T("card.104.name", "腐蚀"), 1, S, 3, f, Icon.Bubble, new int[] { Op.PoisonX2, 1, Op.Exhaust, 1 });
+        Db.C(c, "汲取", Tr.T("card.105.name", "汲取"), 2, A, 2, f, Icon.Drop, new int[] { Op.DmgPoisoned, 5, Op.Dmg, 7 });
+        Db.C(c, "毒雾", Tr.T("card.106.name", "毒雾"), 2, S, 2, f, Icon.Bubble, new int[] { Op.Poison, 8, Op.Weak, 1 });
+        Db.C(c, "苔原", Tr.T("card.107.name", "苔原"), 2, P, 3, f, Icon.Leaf, new int[] { Op.PowPoison, 2 });
+        Db.C(c, "荆棘丛", Tr.T("card.108.name", "荆棘丛"), 2, P, 2, f, Icon.Leaf, new int[] { Op.PowThorns, 3 });
+        Db.C(c, "回春", Tr.T("card.109.name", "回春"), 1, S, 2, f, Icon.Heart, new int[] { Op.Heal, 6, Op.Cleanse, 1 });
+        Db.C(c, "蔓生", Tr.T("card.110.name", "蔓生"), 0, G0, 1, f, Icon.Leaf, new int[] { Op.Block, 4, Op.Poison, 1 });
+        Db.C(c, "枯萎", Tr.T("card.111.name", "枯萎"), 1, S, 2, f, Icon.Skull, new int[] { Op.StrDown, 2, Op.Exhaust, 1 });
+        Db.C(c, "毒刺护甲", Tr.T("card.112.name", "毒刺护甲"), 1, G0, 1, f, Icon.Shield, new int[] { Op.Block, 5, Op.Thorns, 2 });
+        Db.C(c, "共生", Tr.T("card.113.name", "共生"), 1, S, 1, f, Icon.Leaf, new int[] { Op.Draw, 2, Op.Poison, 2 });
+        Db.C(c, "瘴气", Tr.T("card.114.name", "瘴气"), 3, S, 3, f, Icon.Bubble, new int[] { Op.Poison, 12 });
+        Db.C(c, "古树之心", Tr.T("card.115.name", "古树之心"), 2, P, 2, f, Icon.Heart, new int[] { Op.PowBlock, 3 });
+        // ---- 齿轮（5）：秘术连锁 / 召唤机关
+        f = 5;
+        Db.C(c, "齿轮炮", Tr.T("card.116.name", "齿轮炮"), 2, A, 4, f, Icon.Gear, new int[] { Op.HitsSecrets, 1, Op.Dmg, 6 });
+        Db.C(c, "发条护盾", Tr.T("card.117.name", "发条护盾"), 1, G0, 1, f, Icon.Gear, new int[] { Op.Block, 5, Op.Draw, 1 });
+        Db.C(c, "机关哨", Tr.T("card.118.name", "机关哨"), 1, P, 2, f, Icon.Gear, new int[] { Op.PowTurret, 3 });
+        Db.C(c, "重型炮台", Tr.T("card.119.name", "重型炮台"), 2, P, 3, f, Icon.Gear, new int[] { Op.PowTurret, 6 });
+        Db.C(c, "螺丝", Tr.T("card.120.name", "螺丝"), 0, S, 1, f, Icon.Gear, new int[] { Op.Dmg, 3, Op.Draw, 1 });
+        Db.C(c, "蓄电池", Tr.T("card.121.name", "蓄电池"), 0, S, 1, f, Icon.Bolt, new int[] { Op.EnergyNext, 1, Op.Draw, 1 });
+        Db.C(c, "电弧", Tr.T("card.122.name", "电弧"), 1, S, 1, f, Icon.Bolt, new int[] { Op.Dmg, 5, Op.Weak, 1 });
+        Db.C(c, "装甲联动", Tr.T("card.123.name", "装甲联动"), 2, P, 2, f, Icon.Gear, new int[] { Op.PowComboBlock, 2 });
+        Db.C(c, "超载", Tr.T("card.124.name", "超载"), 1, S, 2, f, Icon.Bolt, new int[] { Op.Energy, 3, Op.SelfDmg, 4, Op.Exhaust, 1 });
+        Db.C(c, "防爆罩", Tr.T("card.125.name", "防爆罩"), 2, G0, 1, f, Icon.Shield, new int[] { Op.Block, 12 });
+        Db.C(c, "零件抛射", Tr.T("card.126.name", "零件抛射"), 1, A, 1, f, Icon.Gear, new int[] { Op.Hits, 3, Op.Dmg, 3 });
+        Db.C(c, "装配", Tr.T("card.127.name", "装配"), 1, S, 2, f, Icon.Gear, new int[] { Op.AddCard, Db.Spark, Op.AddCard, Db.Spark });
+        Db.C(c, "磁暴", Tr.T("card.128.name", "磁暴"), 2, S, 2, f, Icon.Bolt, new int[] { Op.Dmg, 9, Op.ArmorBreak, 1 });
+        Db.C(c, "蒸汽阀", Tr.T("card.129.name", "蒸汽阀"), 1, G0, 2, f, Icon.Gear, new int[] { Op.Block, 6, Op.DrawnEnergy, 1 });
+        Db.C(c, "主炉", Tr.T("card.130.name", "主炉"), 3, P, 3, f, Icon.Orb, new int[] { Op.PowEnergy, 1, Op.PowTurret, 2 });
+        Db.C(c, "应急修理", Tr.T("card.131.name", "应急修理"), 1, S, 1, f, Icon.Heart, new int[] { Op.Heal, 5, Op.Block, 5, Op.Exhaust, 1 });
+        // ---- 敌方专属
+        Db.C(c, "王者裁决", Tr.T("card.132.name", "王者裁决"), 2, A, 5, 6, Icon.Crown, new int[] { Op.Dmg, 10, Op.Str, 1 });
+        Db.C(c, "王权", Tr.T("card.133.name", "王权"), 2, G0, 5, 6, Icon.Crown, new int[] { Op.Block, 15, Op.Str, 1 });
+        Db.C(c, "沙岩之躯", Tr.T("card.134.name", "沙岩之躯"), 2, G0, 5, 7, Icon.Hammer, new int[] { Op.Block, 16 });
+        Db.C(c, "流沙", Tr.T("card.135.name", "流沙"), 1, S, 5, 7, Icon.Wind, new int[] { Op.Weak, 2, Op.Block, 6 });
+        Db.C(c, "碾压", Tr.T("card.136.name", "碾压"), 2, A, 5, 7, Icon.Hammer, new int[] { Op.DmgBlock, 1 });
+        Db.C(c, "月蚀咒", Tr.T("card.137.name", "月蚀咒"), 1, S, 5, 8, Icon.Moon, new int[] { Op.Poison, 4, Op.Vuln, 1 });
+        Db.C(c, "镜花", Tr.T("card.138.name", "镜花"), 1, G0, 5, 8, Icon.Moon, new int[] { Op.Block, 8, Op.Thorns, 3 });
+        Db.C(c, "幻月斩", Tr.T("card.139.name", "幻月斩"), 2, A, 5, 8, Icon.Moon, new int[] { Op.Hits, 2, Op.Dmg, 7 });
+        Db.C(c, "毒刺", Tr.T("card.140.name", "毒刺"), 1, A, 5, 9, Icon.Bubble, new int[] { Op.Dmg, 5, Op.Poison, 3 });
+        Db.C(c, "甲壳", Tr.T("card.141.name", "甲壳"), 1, G0, 5, 9, Icon.Shield, new int[] { Op.Block, 9 });
+        Db.C(c, "连射", Tr.T("card.142.name", "连射"), 2, A, 5, 10, Icon.Gear, new int[] { Op.Hits, 4, Op.Dmg, 3 });
+        Db.C(c, "重启", Tr.T("card.143.name", "重启"), 1, G0, 5, 10, Icon.Gear, new int[] { Op.Block, 10, Op.Str, 1 });
+        Db.C(c, "木桩反击", Tr.T("card.144.name", "木桩反击"), 1, A, 5, 11, Icon.Hammer, new int[] { Op.Dmg, 4 });
+        return c;
+    }
+    public static CardDef Card(int id) { return Db.Cards()[id]; }
+    public static CardDef Of(int code) { return Db.Cards()[code >> 1]; }
+    public static int CardId(string name) {
+        List<CardDef> l = Db.Cards();
+        for (int i = 0; i < l.Count; i = i + 1) { if (l[i].zh == name) { return i; } }
+        return Db.Strike;
+    }
+    public static int ObtainableCount() {
+        int n = 0; List<CardDef> l = Db.Cards();
+        for (int i = 0; i < l.Count; i = i + 1) { if (l[i].Obtainable() || l[i].rarity == 0 || l[i].rarity == 4) { n = n + 1; } }
+        return n;
+    }
+    // 奖励池：中立 + 本斗士（不含基础 / 签名 / 特殊）
+    public static List<int> Pool(int hero, int rarity) {
+        List<int> p = new List<int>(); List<CardDef> l = Db.Cards();
+        for (int i = 0; i < l.Count; i = i + 1) {
+            CardDef d = l[i];
+            if (!d.Obtainable()) { continue; }
+            if (d.owner != -1 && d.owner != hero) { continue; }
+            if (rarity >= 0 && d.rarity != rarity) { continue; }
+            p.Add(i);
+        }
+        return p;
+    }
+    public static List<int> OwnedBy(int owner) {
+        List<int> p = new List<int>(); List<CardDef> l = Db.Cards();
+        for (int i = 0; i < l.Count; i = i + 1) { if (l[i].owner == owner) { p.Add(i); } }
+        return p;
+    }
+
+    public static List<HeroDef> Heroes() {
+        if (Db.heroes != null) { return Db.heroes; }
+        Db.Cards();
+        List<HeroDef> h = new List<HeroDef>();
+        int s = Db.Strike; int d = Db.Defend;
+        h.Add(new HeroDef(0, Tr.T("hero.0.name", "绯罗"), Tr.T("hero.0.title", "赤焰剑姬"), 86, 0xFFE0482E, 0xFFFFB04A, Tr.T("hero.0.passive", "余烬"), Tr.T("hero.0.pdesc", "每回合第一张攻击牌额外施加 2 层灼烧。"),
+            Tr.T("hero.0.bio", "来自熔砂矿区的剑士，剑身常年带着未熄的火星。"), Db.CardId("炎舞斩"), new int[] { s, s, s, s, d, d, d, d, Db.CardId("炎舞斩"), Db.CardId("余烬"), Db.CardId("烈焰斩") }, Icon.Flame));
+        h.Add(new HeroDef(1, Tr.T("hero.1.name", "岩叔"), Tr.T("hero.1.title", "铁壁守卫"), 94, 0xFF8A7A5C, 0xFFD8C08A, Tr.T("hero.1.passive", "坚岩"), Tr.T("hero.1.pdesc", "每回合开始时获得 4 点护甲。"),
+            Tr.T("hero.1.bio", "退役的城门守卫，相信一面好盾胜过十把快剑。"), Db.CardId("岩盾猛击"), new int[] { s, s, s, s, d, d, d, d, Db.CardId("岩盾猛击"), Db.CardId("砂岩盾"), Db.CardId("冲锋") }, Icon.Shield));
+        h.Add(new HeroDef(2, Tr.T("hero.2.name", "夜雀"), Tr.T("hero.2.title", "影刃"), 80, 0xFF5A4AA8, 0xFFB8A8FF, Tr.T("hero.2.passive", "疾影"), Tr.T("hero.2.pdesc", "每回合打出第 3 张牌时，抽 1 张牌。"),
+            Tr.T("hero.2.bio", "夜市里长大的游侠，出手总比对手快半拍。"), Db.CardId("影袭"), new int[] { s, s, s, s, d, d, d, d, Db.CardId("影袭"), Db.CardId("分影"), Db.CardId("连刺") }, Icon.Fang));
+        h.Add(new HeroDef(3, Tr.T("hero.3.name", "澜"), Tr.T("hero.3.title", "星术师"), 78, 0xFF2E8AC8, 0xFF8EE0FF, Tr.T("hero.3.passive", "星潮"), Tr.T("hero.3.pdesc", "每回合额外获得 1 点能量。"),
+            Tr.T("hero.3.bio", "观星塔最年轻的学徒，把星砂炼成了武器。"), Db.CardId("星陨"), new int[] { s, s, s, s, d, d, d, d, Db.CardId("星陨"), Db.CardId("星屑"), Db.CardId("聚能") }, Icon.Star));
+        h.Add(new HeroDef(4, Tr.T("hero.4.name", "苔婆"), Tr.T("hero.4.title", "荆棘德鲁伊"), 80, 0xFF4A9A4A, 0xFFB8E88A, Tr.T("hero.4.passive", "根须"), Tr.T("hero.4.pdesc", "每回合结束时回复 2 点生命。"),
+            Tr.T("hero.4.bio", "在竞技场地下种了一整片苔园的老人，没人知道她多大岁数。"), Db.CardId("荆棘缠绕"), new int[] { s, s, s, s, d, d, d, d, Db.CardId("荆棘缠绕"), Db.CardId("孢子"), Db.CardId("藤甲") }, Icon.Leaf));
+        h.Add(new HeroDef(5, Tr.T("hero.5.name", "齿轮"), Tr.T("hero.5.title", "机关师"), 84, 0xFFC88A2E, 0xFFFFE08A, Tr.T("hero.5.passive", "联动"), Tr.T("hero.5.pdesc", "每打出一张秘术牌，获得 4 点护甲。"),
+            Tr.T("hero.5.bio", "满身口袋的发明家，口袋里装的全是会咬人的小机关。"), Db.CardId("齿轮炮"), new int[] { s, s, s, d, d, d, d, Db.CardId("齿轮炮"), Db.CardId("发条护盾"), Db.CardId("螺丝"), Db.CardId("电弧") }, Icon.Gear));
+        h.Add(new HeroDef(6, Tr.T("hero.6.name", "赛琉"), Tr.T("hero.6.title", "无冕之王"), 100, 0xFFC8A82E, 0xFFFFF0B0, Tr.T("hero.6.passive", "王威"), Tr.T("hero.6.pdesc", "每两回合获得 1 点力量。"),
+            Tr.T("hero.6.bio", "连续七季未尝败绩的竞技场之主，据说他从不正眼看对手。"), Db.CardId("王者裁决"),
+            new int[] { s, s, s, d, d, d, Db.CardId("王者裁决"), Db.CardId("王者裁决"), Db.CardId("王权"), Db.CardId("坚守"), Db.CardId("碎甲击"), Db.CardId("重劈"), Db.CardId("风暴连击") }, Icon.Crown));
+        h.Add(new HeroDef(7, Tr.T("hero.7.name", "磐碾"), Tr.T("hero.7.title", "沙暴巨像"), 78, 0xFF9A7A4A, 0xFFE8C88A, Tr.T("hero.7.passive", "沙岩之躯"), Tr.T("hero.7.pdesc", "回合开始时护甲只清空一半。"),
+            Tr.T("hero.7.bio", "竞技场地基里沉睡的古老守护像，被欢呼声吵醒了。"), Db.CardId("碾压"),
+            new int[] { s, s, d, d, d, Db.CardId("沙岩之躯"), Db.CardId("沙岩之躯"), Db.CardId("流沙"), Db.CardId("碾压"), Db.CardId("碾压"), s }, Icon.Hammer));
+        h.Add(new HeroDef(8, Tr.T("hero.8.name", "绮涅"), Tr.T("hero.8.title", "镜月女巫"), 70, 0xFF6A4AC8, 0xFFE0C8FF, Tr.T("hero.8.passive", "镜月"), Tr.T("hero.8.pdesc", "每回合开始对手中毒 +1。"),
+            Tr.T("hero.8.bio", "她的镜子里住着另一个月亮，据说看过的人都忘了自己是谁。"), Db.CardId("月蚀咒"),
+            new int[] { s, s, s, d, d, d, Db.CardId("月蚀咒"), Db.CardId("镜花"), Db.CardId("幻月斩"), Db.CardId("幻月斩"), Db.CardId("衰咒") }, Icon.Moon));
+        h.Add(new HeroDef(9, Tr.T("hero.9.name", "赤鳞"), Tr.T("hero.9.title", "沙蝎王"), 70, 0xFFB8482A, 0xFFFF9A6A, Tr.T("hero.9.passive", "毒尾"), Tr.T("hero.9.pdesc", "每张攻击牌附带 1 层中毒。"),
+            Tr.T("hero.9.bio", "在沙地下潜伏的巨蝎，尾针能穿透铁甲。"), Db.CardId("毒刺"),
+            new int[] { s, s, s, d, d, Db.CardId("毒刺"), Db.CardId("毒刺"), Db.CardId("甲壳"), Db.CardId("甲壳"), Db.CardId("双刃") }, Icon.Bubble));
+        h.Add(new HeroDef(10, Tr.T("hero.10.name", "G-7"), Tr.T("hero.10.title", "铁哨卫"), 74, 0xFF5A7A8A, 0xFFA8E0F0, Tr.T("hero.10.passive", "自修复"), Tr.T("hero.10.pdesc", "战斗开始获得 12 点护甲。"),
+            Tr.T("hero.10.bio", "齿轮的老师留下的失控哨兵，至今还在执行三十年前的指令。"), Db.CardId("连射"),
+            new int[] { s, s, s, d, d, Db.CardId("连射"), Db.CardId("连射"), Db.CardId("重启"), Db.CardId("防爆罩"), Db.CardId("电弧") }, Icon.Gear));
+        h.Add(new HeroDef(11, Tr.T("hero.11.name", "木人"), Tr.T("hero.11.title", "训练木人"), 30, 0xFF8A6A4A, 0xFFE8C8A0, Tr.T("hero.11.passive", "木讷"), Tr.T("hero.11.pdesc", "不会主动防御。"),
+            Tr.T("hero.11.bio", "竞技场新手的第一位对手，身上布满了刀痕。"), Db.CardId("木桩反击"),
+            new int[] { Db.CardId("木桩反击"), Db.CardId("木桩反击"), Db.CardId("木桩反击"), Db.CardId("木桩反击"), Db.CardId("木桩反击") }, Icon.Hammer));
+        Db.heroes = h;
+        return h;
+    }
+    public static HeroDef Hero(int id) { return Db.Heroes()[id]; }
+
+    public static List<RelicDef> Relics() {
+        if (Db.relics != null) { return Db.relics; }
+        List<RelicDef> r = new List<RelicDef>();
+        r.Add(new RelicDef(0, Tr.T("relic.0.name", "砂漏护符"), Tr.T("relic.0.desc", "每场战斗开始获得 8 护甲。"), 0, Icon.Clock, 0xFFE8C88A));
+        r.Add(new RelicDef(1, Tr.T("relic.1.name", "旧战旗"), Tr.T("relic.1.desc", "每场战斗开始获得 1 力量。"), 0, Icon.Fist, 0xFFE0482E));
+        r.Add(new RelicDef(2, Tr.T("relic.2.name", "星砂瓶"), Tr.T("relic.2.desc", "每场战斗第一回合 +1 能量。"), 0, Icon.Orb, 0xFF8EE0FF));
+        r.Add(new RelicDef(3, Tr.T("relic.3.name", "火绒盒"), Tr.T("relic.3.desc", "每场战斗开始对手灼烧 3 层。"), 0, Icon.Flame, 0xFFFF7A2A));
+        r.Add(new RelicDef(4, Tr.T("relic.4.name", "毒囊"), Tr.T("relic.4.desc", "每场战斗开始对手中毒 4 层。"), 0, Icon.Bubble, 0xFF8AE07A));
+        r.Add(new RelicDef(5, Tr.T("relic.5.name", "旧罗盘"), Tr.T("relic.5.desc", "回合开始时若没有护甲，获得 4 护甲。"), 0, Icon.Orb, 0xFFD8C08A));
+        r.Add(new RelicDef(6, Tr.T("relic.6.name", "双头笔"), Tr.T("relic.6.desc", "每回合第一张攻击牌额外造成 3 伤害。"), 0, Icon.Sword, 0xFFFFE0A0));
+        r.Add(new RelicDef(7, Tr.T("relic.7.name", "铜铃"), Tr.T("relic.7.desc", "每回合打出第 5 张牌时抽 2 张。"), 1, Icon.Bolt, 0xFFE8B84A));
+        r.Add(new RelicDef(8, Tr.T("relic.8.name", "苔衣"), Tr.T("relic.8.desc", "回合结束回复 1 生命。"), 0, Icon.Leaf, 0xFF6ACC5A));
+        r.Add(new RelicDef(9, Tr.T("relic.9.name", "碎镜"), Tr.T("relic.9.desc", "受到攻击伤害时，对攻击者造成 3 伤害。"), 1, Icon.Moon, 0xFFC8D8FF));
+        r.Add(new RelicDef(10, Tr.T("relic.10.name", "金丝雀"), Tr.T("relic.10.desc", "战斗胜利额外获得 12 金币。"), 0, Icon.Heart, 0xFFFFE04A));
+        r.Add(new RelicDef(11, Tr.T("relic.11.name", "血瓶"), Tr.T("relic.11.desc", "战斗胜利回复 6 生命。"), 0, Icon.Drop, 0xFFE03A5A));
+        r.Add(new RelicDef(12, Tr.T("relic.12.name", "重锤坠"), Tr.T("relic.12.desc", "单次伤害达到 12 时额外施加 1 易伤。"), 1, Icon.Hammer, 0xFFB8B0A8));
+        r.Add(new RelicDef(13, Tr.T("relic.13.name", "冰晶"), Tr.T("relic.13.desc", "每场战斗开始对手虚弱 2 回合。"), 0, Icon.Orb, 0xFFA8E8FF));
+        r.Add(new RelicDef(14, Tr.T("relic.14.name", "齿轮心"), Tr.T("relic.14.desc", "每打出 3 张秘术获得 1 能量。"), 1, Icon.Gear, 0xFFFFC04A));
+        r.Add(new RelicDef(15, Tr.T("relic.15.name", "星图残卷"), Tr.T("relic.15.desc", "每回合多抽 1 张牌。（首领遗物）"), 2, Icon.Star, 0xFFFFE08A));
+        r.Add(new RelicDef(16, Tr.T("relic.16.name", "王冠碎片"), Tr.T("relic.16.desc", "每回合 +1 能量；战斗开始自身虚弱 1 回合。（首领遗物）"), 2, Icon.Crown, 0xFFF0C85A));
+        r.Add(new RelicDef(17, Tr.T("relic.17.name", "熔心"), Tr.T("relic.17.desc", "每回合 +1 能量；回合开始失去 1 生命。（首领遗物）"), 2, Icon.Flame, 0xFFFF5A2A));
+        r.Add(new RelicDef(18, Tr.T("relic.18.name", "守夜灯"), Tr.T("relic.18.desc", "生命首次低于一半时，获得 2 力量与 10 护甲。"), 1, Icon.Orb, 0xFFFFC86A));
+        r.Add(new RelicDef(19, Tr.T("relic.19.name", "羽毛笔"), Tr.T("relic.19.desc", "每回合第一张秘术打出后抽 1 张。"), 0, Icon.Wind, 0xFFE8E0F0));
+        r.Add(new RelicDef(20, Tr.T("relic.20.name", "尖刺护腕"), Tr.T("relic.20.desc", "每场战斗开始获得 3 点永久荆棘。"), 0, Icon.Fang, 0xFF7AD08A));
+        r.Add(new RelicDef(21, Tr.T("relic.21.name", "回旋镖"), Tr.T("relic.21.desc", "回合结束时手牌为空，获得 6 护甲。"), 1, Icon.Wind, 0xFFD8A86A));
+        r.Add(new RelicDef(22, Tr.T("relic.22.name", "炼金壶"), Tr.T("relic.22.desc", "对手中毒结算时额外受到 1 伤害。"), 1, Icon.Bubble, 0xFFB8E06A));
+        r.Add(new RelicDef(23, Tr.T("relic.23.name", "火漆印"), Tr.T("relic.23.desc", "灼烧伤害 +1。"), 1, Icon.Flame, 0xFFE0364A));
+        r.Add(new RelicDef(24, Tr.T("relic.24.name", "老兵勋章"), Tr.T("relic.24.desc", "精英与首领战开始获得 2 力量。"), 1, Icon.Crown, 0xFFE8C45A));
+        r.Add(new RelicDef(25, Tr.T("relic.25.name", "钱袋"), Tr.T("relic.25.desc", "获得时得到 100 金币。"), 0, Icon.Heart, 0xFFFFD25A));
+        r.Add(new RelicDef(26, Tr.T("relic.26.name", "磨刀石"), Tr.T("relic.26.desc", "获得时随机升级 2 张攻击牌。"), 0, Icon.Sword, 0xFFC8D0DA));
+        r.Add(new RelicDef(27, Tr.T("relic.27.name", "盾徽"), Tr.T("relic.27.desc", "获得时随机升级 2 张守护牌。"), 0, Icon.Shield, 0xFF8EC8FF));
+        r.Add(new RelicDef(28, Tr.T("relic.28.name", "古籍"), Tr.T("relic.28.desc", "获得时最大生命 +10。"), 0, Icon.Heart, 0xFFE0465A));
+        r.Add(new RelicDef(29, Tr.T("relic.29.name", "旅人靴"), Tr.T("relic.29.desc", "休息时额外回复 15% 生命。"), 0, Icon.Wind, 0xFFB8946A));
+        r.Add(new RelicDef(30, Tr.T("relic.30.name", "商会徽章"), Tr.T("relic.30.desc", "商店价格 -20%。"), 1, Icon.Crown, 0xFFFFD25A));
+        r.Add(new RelicDef(31, Tr.T("relic.31.name", "契约卷轴"), Tr.T("relic.31.desc", "卡牌奖励多一个选项。"), 1, Icon.Eye, 0xFFE8D8B0));
+        r.Add(new RelicDef(32, Tr.T("relic.32.name", "时之沙"), Tr.T("relic.32.desc", "每第 3 回合开始 +2 能量。"), 1, Icon.Clock, 0xFFE8C88A));
+        r.Add(new RelicDef(33, Tr.T("relic.33.name", "镇魂石"), Tr.T("relic.33.desc", "对手第一回合少抽 2 张牌。"), 1, Icon.Moon, 0xFFA8A8C8));
+        r.Add(new RelicDef(34, Tr.T("relic.34.name", "镜面盾"), Tr.T("relic.34.desc", "每回合 +1 能量；卡牌奖励只有 2 个选项。（首领遗物）"), 2, Icon.Shield, 0xFFE0E8FF));
+        Db.relics = r;
+        return r;
+    }
+    public static RelicDef Relic(int id) { return Db.Relics()[id]; }
+    // 切换语言后重建（名字与描述在构造时取译文）
+    public static void Reset() { Db.cards = null; Db.heroes = null; Db.relics = null; }
+}

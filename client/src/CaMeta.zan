@@ -1,0 +1,217 @@
+using System;
+using System.Collections.Generic;
+using Kit;
+
+// 星砂竞技场 · 局外成长：档案（解锁 / 星砂 / 升阶 / 图鉴 / 统计）、成就、设置。
+public class Meta {
+    Store store;
+    public int tutorialDone; public int unlocked = 7; public int stardust; public int stardustTotal; public int maxAsc;
+    public int runs; public int wins; public int winsByHero; public int fightsWon; public int elitesKilled; public int eventsTotal; public int goldSpentTotal;
+    public int boss1Kills; public int boss2Kills; public int dailyDone; public int dailyDay; public int dailyBest; public int bestScore;
+    public int bestGold; public int bestHit; public int bestBlock; public int bestPoison; public int bestBurn; public int bestPlays; public int bestUpgrades;
+    public int maxAscWon = -1; public int duelMaster; public int duelWins; public int duelLosses; public int leanWin; public int flawlessElite;
+    public string cardsSeen; public string relicsSeen; public string achDone;
+    public int musicVol = 7; public int sfxVol = 8; public int fastAnim;
+    public List<int> newAch;   // 本次新解锁（等待弹提示）
+
+    public Meta(string profile) {
+        this.store = new Store("zan-cardarena", profile);
+        this.newAch = new List<int>();
+        this.Load();
+    }
+    int I(string k, int d) { return Run.SafeInt(this.store.Get(k, Convert.ToString(d)), d); }
+    public void Load() {
+        this.tutorialDone = this.I("tutorialDone", 0); this.unlocked = this.I("unlocked3", 7); this.stardust = this.I("stardust3", 0);
+        this.stardustTotal = this.I("stardustTotal", 0); this.maxAsc = this.I("maxAsc", 0); this.runs = this.I("runs3", 0); this.wins = this.I("wins3", 0);
+        this.winsByHero = this.I("winsByHero", 0); this.fightsWon = this.I("fightsWon", 0); this.elitesKilled = this.I("elitesKilled", 0);
+        this.eventsTotal = this.I("eventsTotal", 0); this.goldSpentTotal = this.I("goldSpentTotal", 0); this.boss1Kills = this.I("boss1", 0); this.boss2Kills = this.I("boss2", 0);
+        this.dailyDone = this.I("dailyDone", 0); this.dailyDay = this.I("dailyDay3", 0); this.dailyBest = this.I("dailyBest3", 0); this.bestScore = this.I("bestScore", 0);
+        this.bestGold = this.I("bestGold", 0); this.bestHit = this.I("bestHit", 0); this.bestBlock = this.I("bestBlock", 0); this.bestPoison = this.I("bestPoison", 0);
+        this.bestBurn = this.I("bestBurn", 0); this.bestPlays = this.I("bestPlays", 0); this.bestUpgrades = this.I("bestUpgrades", 0); this.maxAscWon = this.I("maxAscWon", -1);
+        this.duelMaster = this.I("duelMaster", 0); this.duelWins = this.I("duelWins3", 0); this.duelLosses = this.I("duelLosses3", 0); this.leanWin = this.I("leanWin", 0);
+        this.flawlessElite = this.I("flawlessElite", 0);
+        this.musicVol = this.I("musicVol", 7); this.sfxVol = this.I("sfxVol", 8); this.fastAnim = this.I("fastAnim", 0);
+        this.cardsSeen = this.Fit(this.store.Get("cardsSeen", ""), Db.Cards().Count);
+        this.relicsSeen = this.Fit(this.store.Get("relicsSeen", ""), Db.Relics().Count);
+        this.achDone = this.Fit(this.store.Get("achDone", ""), Meta.AchCount);
+    }
+    string Fit(string s, int n) {
+        if (s == null) { s = ""; }
+        string r = "";
+        for (int i = 0; i < n; i = i + 1) {
+            int ch = i < s.Length ? ((int)s[i] & 255) : 48;
+            if (ch < 48 || ch > 50) { ch = 48; }
+            r = r + (ch == 48 ? "0" : (ch == 49 ? "1" : "2"));
+        }
+        return r;
+    }
+    public void Save() {
+        Store s = this.store;
+        s.SetInt("tutorialDone", this.tutorialDone); s.SetInt("unlocked3", this.unlocked); s.SetInt("stardust3", this.stardust); s.SetInt("stardustTotal", this.stardustTotal);
+        s.SetInt("maxAsc", this.maxAsc); s.SetInt("runs3", this.runs); s.SetInt("wins3", this.wins); s.SetInt("winsByHero", this.winsByHero); s.SetInt("fightsWon", this.fightsWon);
+        s.SetInt("elitesKilled", this.elitesKilled); s.SetInt("eventsTotal", this.eventsTotal); s.SetInt("goldSpentTotal", this.goldSpentTotal); s.SetInt("boss1", this.boss1Kills);
+        s.SetInt("boss2", this.boss2Kills); s.SetInt("dailyDone", this.dailyDone); s.SetInt("dailyDay3", this.dailyDay); s.SetInt("dailyBest3", this.dailyBest); s.SetInt("bestScore", this.bestScore);
+        s.SetInt("bestGold", this.bestGold); s.SetInt("bestHit", this.bestHit); s.SetInt("bestBlock", this.bestBlock); s.SetInt("bestPoison", this.bestPoison); s.SetInt("bestBurn", this.bestBurn);
+        s.SetInt("bestPlays", this.bestPlays); s.SetInt("bestUpgrades", this.bestUpgrades); s.SetInt("maxAscWon", this.maxAscWon); s.SetInt("duelMaster", this.duelMaster);
+        s.SetInt("duelWins3", this.duelWins); s.SetInt("duelLosses3", this.duelLosses); s.SetInt("leanWin", this.leanWin); s.SetInt("flawlessElite", this.flawlessElite);
+        s.SetInt("musicVol", this.musicVol); s.SetInt("sfxVol", this.sfxVol); s.SetInt("fastAnim", this.fastAnim);
+        s.Set("cardsSeen", this.cardsSeen); s.Set("relicsSeen", this.relicsSeen); s.Set("achDone", this.achDone);
+        s.Save();
+    }
+    public string RunSave() { return this.store.Get("run3", ""); }
+    public void SetRunSave(string v) { this.store.Set("run3", v); this.store.Save(); }
+
+    public void ResetAll() {
+        string keepMusic = Convert.ToString(this.musicVol); string keepSfx = Convert.ToString(this.sfxVol);
+        this.tutorialDone = 0; this.unlocked = 7; this.stardust = 0; this.stardustTotal = 0; this.maxAsc = 0; this.runs = 0; this.wins = 0; this.winsByHero = 0;
+        this.fightsWon = 0; this.elitesKilled = 0; this.eventsTotal = 0; this.goldSpentTotal = 0; this.boss1Kills = 0; this.boss2Kills = 0; this.dailyDone = 0;
+        this.dailyDay = 0; this.dailyBest = 0; this.bestScore = 0; this.bestGold = 0; this.bestHit = 0; this.bestBlock = 0; this.bestPoison = 0; this.bestBurn = 0;
+        this.bestPlays = 0; this.bestUpgrades = 0; this.maxAscWon = -1; this.duelMaster = 0; this.duelWins = 0; this.duelLosses = 0; this.leanWin = 0; this.flawlessElite = 0;
+        this.cardsSeen = this.Fit("", Db.Cards().Count); this.relicsSeen = this.Fit("", Db.Relics().Count); this.achDone = this.Fit("", Meta.AchCount);
+        this.store.Set("run3", "");
+        this.Save();
+    }
+
+    // ---------------------------------------------------------------- 图鉴
+    static string SetAt(string s, int i, string v) { return s.Substring(0, i) + v + s.Substring(i + 1); }
+    public int CardState(int id) { return id < this.cardsSeen.Length ? ((int)this.cardsSeen[id] & 255) - 48 : 0; }
+    public int RelicState(int id) { return id < this.relicsSeen.Length ? ((int)this.relicsSeen[id] & 255) - 48 : 0; }
+    public void SeeCard(int id) { if (this.CardState(id) == 0) { this.cardsSeen = Meta.SetAt(this.cardsSeen, id, "1"); } }
+    public void GetCard(int id) { if (this.CardState(id) < 2) { this.cardsSeen = Meta.SetAt(this.cardsSeen, id, "2"); } }
+    public void SeeRelic(int id) { if (id >= 0 && this.RelicState(id) == 0) { this.relicsSeen = Meta.SetAt(this.relicsSeen, id, "1"); } }
+    public void GetRelic(int id) { if (id >= 0 && this.RelicState(id) < 2) { this.relicsSeen = Meta.SetAt(this.relicsSeen, id, "2"); } }
+    public int CardsObtained() { int n = 0; for (int i = 0; i < this.cardsSeen.Length; i = i + 1) { if (this.CardState(i) == 2 && Db.Card(i).rarity < 5) { n = n + 1; } } return n; }
+    public int RelicsObtained() { int n = 0; for (int i = 0; i < this.relicsSeen.Length; i = i + 1) { if (this.RelicState(i) == 2) { n = n + 1; } } return n; }
+    public int UnlockedHeroes() { int n = 0; for (int i = 0; i < Db.PlayableHeroes; i = i + 1) { if ((this.unlocked & (1 << i)) != 0) { n = n + 1; } } return n; }
+    public bool HeroUnlocked(int h) { return (this.unlocked & (1 << h)) != 0; }
+    public void AddStardust(int n) { this.stardust = this.stardust + n; this.stardustTotal = this.stardustTotal + n; }
+
+    // ---------------------------------------------------------------- 成就
+    public const int AchCount = 27;
+    public static string AchName(int i) {
+        string[] t = new string[] {
+            Tr.T("ach.0.name", "初登竞技场"),
+            Tr.T("ach.1.name", "百战老兵"),
+            Tr.T("ach.2.name", "破沙之人"),
+            Tr.T("ach.3.name", "照破镜月"),
+            Tr.T("ach.4.name", "加冕"),
+            Tr.T("ach.5.name", "六冠王"),
+            Tr.T("ach.6.name", "精英猎手"),
+            Tr.T("ach.7.name", "收藏家"),
+            Tr.T("ach.8.name", "珍宝匠"),
+            Tr.T("ach.9.name", "富甲一方"),
+            Tr.T("ach.10.name", "一击必杀"),
+            Tr.T("ach.11.name", "铜墙铁壁"),
+            Tr.T("ach.12.name", "毒师"),
+            Tr.T("ach.13.name", "焚天"),
+            Tr.T("ach.14.name", "连击大师"),
+            Tr.T("ach.15.name", "锻造师"),
+            Tr.T("ach.16.name", "好奇心"),
+            Tr.T("ach.17.name", "豪客"),
+            Tr.T("ach.18.name", "攀登者"),
+            Tr.T("ach.19.name", "巅峰"),
+            Tr.T("ach.20.name", "每日勇者"),
+            Tr.T("ach.21.name", "斗士云集"),
+            Tr.T("ach.22.name", "大师之敌"),
+            Tr.T("ach.23.name", "精简之道"),
+            Tr.T("ach.24.name", "无伤精英"),
+            Tr.T("ach.25.name", "学徒结业"),
+            Tr.T("ach.26.name", "星砂富翁") };
+        return t[i];
+    }
+    public static string AchDesc(int i) {
+        string[] t = new string[] {
+            Tr.T("ach.0.desc", "赢得第一场战斗"),
+            Tr.T("ach.1.desc", "累计赢得 100 场战斗"),
+            Tr.T("ach.2.desc", "击败沙暴巨像「磐碾」"),
+            Tr.T("ach.3.desc", "击败镜月女巫「绮涅」"),
+            Tr.T("ach.4.desc", "通关一次竞技场挑战"),
+            Tr.T("ach.5.desc", "用六位斗士各通关一次"),
+            Tr.T("ach.6.desc", "累计击败 20 名精英"),
+            Tr.T("ach.7.desc", "获得过 60 种卡牌"),
+            Tr.T("ach.8.desc", "获得过 20 种遗物"),
+            Tr.T("ach.9.desc", "单局持有 400 金币"),
+            Tr.T("ach.10.desc", "单次造成 40 点伤害"),
+            Tr.T("ach.11.desc", "一个回合内获得 50 护甲"),
+            Tr.T("ach.12.desc", "让对手的中毒达到 30 层"),
+            Tr.T("ach.13.desc", "让对手的灼烧达到 20 层"),
+            Tr.T("ach.14.desc", "一个回合打出 10 张牌"),
+            Tr.T("ach.15.desc", "单局升级 10 张牌"),
+            Tr.T("ach.16.desc", "累计经历 30 次奇遇"),
+            Tr.T("ach.17.desc", "在商店累计花费 1500 金币"),
+            Tr.T("ach.18.desc", "通关升阶 5"),
+            Tr.T("ach.19.desc", "通关升阶 10"),
+            Tr.T("ach.20.desc", "完成 3 次每日挑战"),
+            Tr.T("ach.21.desc", "解锁全部六位斗士"),
+            Tr.T("ach.22.desc", "自由对决击败大师级对手"),
+            Tr.T("ach.23.desc", "以不超过 15 张牌的牌组通关"),
+            Tr.T("ach.24.desc", "无伤击败一名精英"),
+            Tr.T("ach.25.desc", "完成新手教学"),
+            Tr.T("ach.26.desc", "累计获得 50 星砂") };
+        return t[i];
+    }
+    public static int[] AchTarget = new int[] { 1, 100, 1, 1, 1, 6, 20, 60, 20, 400, 40, 50, 30, 20, 10, 10, 30, 1500, 5, 10, 3, 6, 1, 1, 1, 1, 50 };
+    public int AchValue(int i) {
+        if (i == 0 || i == 1) { return this.fightsWon; }
+        if (i == 2) { return this.boss1Kills; }
+        if (i == 3) { return this.boss2Kills; }
+        if (i == 4) { return this.wins; }
+        if (i == 5) { int n = 0; for (int h = 0; h < 6; h = h + 1) { if ((this.winsByHero & (1 << h)) != 0) { n = n + 1; } } return n; }
+        if (i == 6) { return this.elitesKilled; }
+        if (i == 7) { return this.CardsObtained(); }
+        if (i == 8) { return this.RelicsObtained(); }
+        if (i == 9) { return this.bestGold; }
+        if (i == 10) { return this.bestHit; }
+        if (i == 11) { return this.bestBlock; }
+        if (i == 12) { return this.bestPoison; }
+        if (i == 13) { return this.bestBurn; }
+        if (i == 14) { return this.bestPlays; }
+        if (i == 15) { return this.bestUpgrades; }
+        if (i == 16) { return this.eventsTotal; }
+        if (i == 17) { return this.goldSpentTotal; }
+        if (i == 18 || i == 19) { return Math.Max(0, this.maxAscWon); }
+        if (i == 20) { return this.dailyDone; }
+        if (i == 21) { return this.UnlockedHeroes(); }
+        if (i == 22) { return this.duelMaster; }
+        if (i == 23) { return this.leanWin; }
+        if (i == 24) { return this.flawlessElite; }
+        if (i == 25) { return this.tutorialDone; }
+        return this.stardustTotal;
+    }
+    public bool AchIsDone(int i) { return ((int)this.achDone[i] & 255) == 49; }
+    public int AchDoneCount() { int n = 0; for (int i = 0; i < AchCount; i = i + 1) { if (this.AchIsDone(i)) { n = n + 1; } } return n; }
+    // 检查新完成的成就（每个奖励 2 星砂）
+    public void CheckAch() {
+        for (int pass = 0; pass < 2; pass = pass + 1) {
+            for (int i = 0; i < AchCount; i = i + 1) {
+                if (this.AchIsDone(i)) { continue; }
+                if (this.AchValue(i) >= AchTarget[i]) {
+                    this.achDone = Meta.SetAt(this.achDone, i, "1");
+                    this.newAch.Add(i);
+                    this.AddStardust(2);
+                }
+            }
+        }
+    }
+    // 离完成最近的未完成成就
+    public int NearestAch() {
+        int best = -1; double bp = -1;
+        for (int i = 0; i < AchCount; i = i + 1) {
+            if (this.AchIsDone(i)) { continue; }
+            double p = (double)this.AchValue(i) / AchTarget[i];
+            if (p > bp) { bp = p; best = i; }
+        }
+        return best;
+    }
+
+    // 一局结束时并入档案
+    public void MergeRun(Run r) {
+        if (r.maxGold > this.bestGold) { this.bestGold = r.maxGold; }
+        if (r.maxHit > this.bestHit) { this.bestHit = r.maxHit; }
+        if (r.maxBlock > this.bestBlock) { this.bestBlock = r.maxBlock; }
+        if (r.maxPoison > this.bestPoison) { this.bestPoison = r.maxPoison; }
+        if (r.maxBurn > this.bestBurn) { this.bestBurn = r.maxBurn; }
+        if (r.maxPlays > this.bestPlays) { this.bestPlays = r.maxPlays; }
+        if (r.upgrades > this.bestUpgrades) { this.bestUpgrades = r.upgrades; }
+    }
+}

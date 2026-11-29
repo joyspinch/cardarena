@@ -1,0 +1,234 @@
+using System;
+using System.IO;
+using System.Media;
+using System.Collections.Generic;
+using Kit;
+
+// 星砂竞技场 · 程序化音效与竞技场配乐（启动时合成 WAV 到临时目录）。
+// 通用按钮/金币/胜负音沿用 Kit.Sfx；这里补地牢专属的。
+public class CaSound {
+    const int Rate = 22050;
+    static bool ok;
+    static AudioClip cStep; static AudioClip cHit; static AudioClip cCrit; static AudioClip cHurt; static AudioClip cKill;
+    static AudioClip cPotion; static AudioClip cDescend; static AudioClip cLevel; static AudioClip cBump; static AudioClip cBolt;
+    static AudioClip cChest; static AudioClip cTrap; static AudioClip cPick; static AudioClip cRoar;
+    static AudioClip music;
+    static AudioVoice musicVoice;
+    static KRng rng;
+
+    public static void Init() {
+        if (!Audio.IsOpen()) { return; }
+        CaSound.rng = new KRng(777);
+        string dir = Path.Combine(Path.GetTempPath(), "zan-cardarena-sfx-v1");
+        if (!Directory.Exists(dir)) { Directory.CreateDirectory(dir); }
+        CaSound.cStep = CaSound.Make(dir, "card", CaSound.Knock(0.05, 600, 0.25));
+        CaSound.cBump = CaSound.Make(dir, "block", CaSound.Arp(new double[] { 220, 330 }, 0.02, 0.25));
+        CaSound.cHit = CaSound.Make(dir, "hit", CaSound.Slash(0.16, 1.0));
+        CaSound.cCrit = CaSound.Make(dir, "crit", CaSound.Slash(0.26, 1.5));
+        CaSound.cHurt = CaSound.Make(dir, "hurt", CaSound.Sweep(320, 90, 0.22, 0.7, true));
+        CaSound.cKill = CaSound.Make(dir, "kill", CaSound.Sweep(500, 1400, 0.18, 0.5, false));
+        CaSound.cPotion = CaSound.Make(dir, "potion", CaSound.Bubbles(0.45));
+        CaSound.cDescend = CaSound.Make(dir, "descend", CaSound.Sweep(600, 120, 0.9, 0.5, false));
+        CaSound.cLevel = CaSound.Make(dir, "level", CaSound.Arp(new double[] { 440, 554.4, 659.3, 880, 1108.7 }, 0.07, 1.1));
+        CaSound.cBolt = CaSound.Make(dir, "bolt", CaSound.Sweep(1400, 300, 0.25, 0.4, true));
+        CaSound.cChest = CaSound.Make(dir, "chest", CaSound.Arp(new double[] { 523.3, 784, 1046.5 }, 0.06, 0.7));
+        CaSound.cTrap = CaSound.Make(dir, "trap", CaSound.Slash(0.2, 0.8));
+        CaSound.cPick = CaSound.Make(dir, "pick", CaSound.Arp(new double[] { 880, 1318.5 }, 0.05, 0.3));
+        CaSound.cRoar = CaSound.Make(dir, "roar", CaSound.Sweep(140, 60, 0.8, 0.8, true));
+        CaSound.music = CaSound.Make(dir, "music", CaSound.Music());
+        CaSound.ok = true;
+    }
+
+    static AudioClip Make(string dir, string name, float[] pcm) {
+        string path = Path.Combine(dir, name + ".wav");
+        File.WriteAllBytes(path, CaSound.Wav(pcm));
+        return AudioClip.LoadWav(path);
+    }
+    static void P(AudioClip c, double g) {
+        if (!CaSound.ok || c == null || !c.IsValid() || Sfx.Muted()) { return; }
+        c.Play(g * Sfx.sfxGain, 0);
+    }
+    public static void Card() { CaSound.P(CaSound.cStep, 0.35); }
+    public static void Block() { CaSound.P(CaSound.cBump, 0.5); }
+    public static void Hit(bool crit) { CaSound.P(crit ? CaSound.cCrit : CaSound.cHit, 0.7); }
+    public static void Hurt() { CaSound.P(CaSound.cHurt, 0.7); }
+    public static void Kill() { CaSound.P(CaSound.cKill, 0.55); }
+    public static void Potion() { CaSound.P(CaSound.cPotion, 0.6); }
+    public static void Descend() { CaSound.P(CaSound.cDescend, 0.6); }
+    public static void Level() { CaSound.P(CaSound.cLevel, 0.6); }
+    public static void Bolt() { CaSound.P(CaSound.cBolt, 0.5); }
+    public static void Chest() { CaSound.P(CaSound.cChest, 0.6); }
+    public static void Trap() { CaSound.P(CaSound.cTrap, 0.7); }
+    public static void Pick() { CaSound.P(CaSound.cPick, 0.5); }
+    public static void Roar() { CaSound.P(CaSound.cRoar, 0.9); }
+    public static double musicGain = 0.22;
+    public static void SetMusicGain(double g) { CaSound.musicGain = g; if (CaSound.musicVoice != null) { CaSound.musicVoice.SetGain(g); } }
+    public static void StartMusic() {
+        if (!CaSound.ok || CaSound.musicVoice != null) { return; }
+        CaSound.musicVoice = CaSound.music.PlayLooping(CaSound.musicGain);
+    }
+
+    // ---------------- 合成 ----------------
+    static float[] Buf(double sec) { return new float[(int)(sec * Rate)]; }
+    static double Tanh(double x) {
+        if (x > 9) { return 1; }
+        if (x < -9) { return -1; }
+        double e = Math.Exp(2 * x);
+        return (e - 1) / (e + 1);
+    }
+    static float[] Knock(double sec, double f, double amp) {
+        float[] b = CaSound.Buf(sec);
+        double lp = 0;
+        for (int i = 0; i < b.Length; i = i + 1) {
+            double t = (double)i / Rate;
+            double n = CaSound.rng.Unit() * 2 - 1;
+            lp = lp + (n - lp) * 0.2;
+            double body = Math.Sin(2 * Math.PI * f * t) * Math.Exp(-t * 50);
+            b[i] = (float)((body * 0.8 + lp * Math.Exp(-t * 80)) * amp);
+        }
+        return b;
+    }
+    static float[] Slash(double sec, double amp) {
+        float[] b = CaSound.Buf(sec);
+        double lp = 0; double hp = 0;
+        for (int i = 0; i < b.Length; i = i + 1) {
+            double t = (double)i / Rate;
+            double n = CaSound.rng.Unit() * 2 - 1;
+            lp = lp + (n - lp) * (0.5 - 0.4 * t / sec);
+            hp = n - lp;
+            double env = Math.Exp(-t * 18);
+            double thump = Math.Sin(2 * Math.PI * (160 * Math.Exp(-t * 20) + 60) * t) * Math.Exp(-t * 25);
+            b[i] = (float)(CaSound.Tanh((hp * 0.6 * env + thump * 0.9) * 1.5) * 0.6 * amp);
+        }
+        return b;
+    }
+    static float[] Sweep(double f0, double f1, double sec, double amp, bool square) {
+        float[] b = CaSound.Buf(sec);
+        double ph = 0;
+        for (int i = 0; i < b.Length; i = i + 1) {
+            double t = (double)i / Rate;
+            double u = t / sec;
+            double f = f0 * Math.Pow(f1 / f0, u);
+            ph = ph + 2 * Math.PI * f / Rate;
+            double v = Math.Sin(ph);
+            if (square) { v = CaSound.Tanh(v * 3) * 0.7; }
+            double env = Math.Min(1, t * 200) * Math.Pow(1 - u, 1.5);
+            b[i] = (float)(v * env * amp * 0.5);
+        }
+        return b;
+    }
+    static float[] Bubbles(double sec) {
+        float[] b = CaSound.Buf(sec);
+        double ph = 0;
+        for (int i = 0; i < b.Length; i = i + 1) {
+            double t = (double)i / Rate;
+            double k = (t * 14) - Math.Floor(t * 14);
+            double f = 300 + 900 * k + 400 * t;
+            ph = ph + 2 * Math.PI * f / Rate;
+            double env = Math.Exp(-k * 6) * (1 - t / sec);
+            b[i] = (float)(Math.Sin(ph) * env * 0.35);
+        }
+        return b;
+    }
+    static float[] Arp(double[] fs, double step, double sec) {
+        float[] b = CaSound.Buf(sec);
+        for (int k = 0; k < fs.Length; k = k + 1) {
+            int off = (int)(k * step * Rate);
+            for (int i = off; i < b.Length; i = i + 1) {
+                double t = (double)(i - off) / Rate;
+                double v = Math.Sin(2 * Math.PI * fs[k] * t) + 0.3 * Math.Sin(4 * Math.PI * fs[k] * t);
+                b[i] = b[i] + (float)(v * Math.Exp(-t * 6) * 0.18);
+            }
+        }
+        return b;
+    }
+    static float[] Pluck(double f, double sec, double amp) {
+        float[] b = CaSound.Buf(sec);
+        int n = (int)(Rate / f);
+        if (n < 2) { n = 2; }
+        double[] ring = new double[n];
+        for (int i = 0; i < n; i = i + 1) { ring[i] = CaSound.rng.Unit() * 2 - 1; }
+        int idx = 0;
+        for (int i = 0; i < b.Length; i = i + 1) {
+            double cur = ring[idx];
+            int nx = idx + 1;
+            if (nx >= n) { nx = 0; }
+            ring[idx] = 0.5 * (cur + ring[nx]) * 0.994;
+            idx = nx;
+            b[i] = (float)(cur * amp);
+        }
+        return b;
+    }
+    static void Mix(float[] dst, float[] src, double at, double gain) {
+        int off = (int)(at * Rate);
+        for (int i = 0; i < src.Length; i = i + 1) {
+            int j = off + i;
+            if (j >= dst.Length) { j = j - dst.Length; }
+            if (j < 0 || j >= dst.Length) { continue; }
+            dst[j] = dst[j] + (float)(src[i] * gain);
+        }
+    }
+    // 竞技场配乐：E 小调进行曲——拨弦低音 + 鼓点 + 号角式旋律
+    static float[] Music() {
+        double bpm = 100;
+        double beat = 60.0 / bpm;
+        int bars = 8;
+        double sec = bars * 4 * beat;
+        float[] b = CaSound.Buf(sec);
+        double[] roots = new double[] { 82.41, 82.41, 65.41, 73.42, 82.41, 82.41, 98.0, 61.74 };
+        for (int bar = 0; bar < bars; bar = bar + 1) {
+            for (int q = 0; q < 4; q = q + 1) {
+                double at = (bar * 4 + q) * beat;
+                float[] bass = CaSound.Pluck(roots[bar] * (q == 2 ? 1.5 : 1.0), beat * 1.2, 0.5);
+                CaSound.Mix(b, bass, at, 0.55);
+                float[] kick = CaSound.Knock(0.18, q % 2 == 0 ? 60 : 110, q % 2 == 0 ? 0.9 : 0.35);
+                CaSound.Mix(b, kick, at, 0.6);
+                if (q % 2 == 1) { CaSound.Mix(b, CaSound.Knock(0.05, 900, 0.3), at + beat / 2, 0.3); }
+            }
+        }
+        double[] sc = new double[] { 329.63, 369.99, 392.0, 440.0, 493.88, 523.25, 587.33, 659.25 };
+        int[] mel = new int[] {
+            0, -1, 0, 2, 4, -1, 3, 2,
+            3, -1, -1, -1, 1, -1, -1, -1,
+            0, -1, 0, 2, 4, -1, 5, 4,
+            6, -1, -1, -1, 4, -1, -1, -1,
+            7, -1, 6, 4, 5, -1, 4, 3,
+            4, -1, -1, -1, 2, -1, 3, -1,
+            4, -1, 3, 2, 1, -1, 2, 1,
+            0, -1, -1, -1, -1, -1, -1, -1 };
+        for (int k = 0; k < mel.Length; k = k + 1) {
+            if (mel[k] < 0) { continue; }
+            double at = k * beat / 2;
+            float[] p = CaSound.Pluck(sc[mel[k]], 1.2, 0.3);
+            CaSound.Mix(b, p, at, 0.45);
+            CaSound.Mix(b, CaSound.Pluck(sc[mel[k]] * 2, 0.6, 0.15), at, 0.25);
+        }
+        int fade = Rate / 20;
+        for (int i = 0; i < fade; i = i + 1) {
+            double g = (double)i / fade;
+            b[i] = (float)(b[i] * g);
+            b[b.Length - 1 - i] = (float)(b[b.Length - 1 - i] * g);
+        }
+        return b;
+    }
+
+    static byte[] Wav(float[] pcm) {
+        int n = pcm.Length;
+        byte[] d = new byte[44 + n * 2];
+        CaSound.Str(d, 0, "RIFF"); CaSound.I32(d, 4, 36 + n * 2); CaSound.Str(d, 8, "WAVE"); CaSound.Str(d, 12, "fmt ");
+        CaSound.I32(d, 16, 16); CaSound.I16(d, 20, 1); CaSound.I16(d, 22, 1); CaSound.I32(d, 24, Rate); CaSound.I32(d, 28, Rate * 2);
+        CaSound.I16(d, 32, 2); CaSound.I16(d, 34, 16); CaSound.Str(d, 36, "data"); CaSound.I32(d, 40, n * 2);
+        for (int i = 0; i < n; i = i + 1) {
+            double v = pcm[i];
+            if (v > 1) { v = 1; }
+            if (v < -1) { v = -1; }
+            int s = (int)(v * 32000);
+            d[44 + i * 2] = (byte)(s & 255);
+            d[45 + i * 2] = (byte)((s >> 8) & 255);
+        }
+        return d;
+    }
+    static void Str(byte[] d, int at, string s) { for (int i = 0; i < 4; i = i + 1) { d[at + i] = (byte)s[i]; } }
+    static void I32(byte[] d, int at, int v) { d[at] = (byte)(v & 255); d[at + 1] = (byte)((v >> 8) & 255); d[at + 2] = (byte)((v >> 16) & 255); d[at + 3] = (byte)((v >> 24) & 255); }
+    static void I16(byte[] d, int at, int v) { d[at] = (byte)(v & 255); d[at + 1] = (byte)((v >> 8) & 255); }
+}

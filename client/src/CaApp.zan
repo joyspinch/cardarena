@@ -1,0 +1,1738 @@
+using System;
+using System.Collections.Generic;
+using Gui;
+using Game.Foundation.Gui;
+using Kit;
+
+public class PlayAnim {
+    public int side; public int card; public double t; public double fx; public double fy; public bool resolved;
+}
+
+public class CaApp : IGuiHostLoop {
+    const string Version = "v3.0";
+    const int SMenu = 0; const int SHeroes = 1; const int SMap = 2; const int SBattle = 3; const int SReward = 4; const int SEnd = 5; const int SCodex = 6;
+    const int SEvent = 7; const int SShop = 8; const int SRest = 9; const int SPick = 10; const int SAchieve = 11; const int SSettings = 12; const int SLang = 13;
+    const int UnlockCost = 6;
+
+    GuiHost host;
+    int screen; int settingsReturn;
+    double time; double screenT;
+    Kit.Fx fx;
+    Meta meta;
+    double mx; double my; bool clicked;
+    string toast; double toastT;
+    double achT; int achShow = -1;
+
+    // 模式
+    int mode;            // 0 竞技场挑战 1 自由对决 2 教学
+    Run run;
+    int selHero; int selAsc; int duelTier = 1; int duelFoe;
+    bool showDeck; bool paused; bool confirmAbandon;
+    int resetStage; double resetT;
+    // 战斗
+    Battle battle;
+    List<PlayAnim> anims;
+    List<double> handT;
+    double aiTimer = -1;
+    double turnBanner = 9; string turnText = "";
+    double endT = -1;
+    double hurtP; double hurtE; double shakeP;
+    double[] dispHp;
+    int hoverIdx = -1;
+    List<string> blog;
+    double relicFlash; string relicText;
+    // 奖励 / 奇遇 / 选牌
+    bool rewardIsTreasure; bool bossRelicTaken; bool cardTaken;
+    int evId = -1; string evResult; int pickMode; string pickTitle;
+    int codexTab; int codexOwner = -2; int codexPage;
+    // 结算
+    bool lastWon; int earned; int scoreShown; List<int> runAch;
+    string endTitle = ""; string endSub = "";
+    // 教学
+    int tutStep = -1;
+    // 巡演
+    string tour; int tourStep; double tourWait;
+
+    static bool langReady;
+    // 语言包注册 + 读取上次选择（首次启动默认跟随系统语言）。Main 与 Start 都会调用，只执行一次。
+    public static void InitLang() {
+        if (CaApp.langReady) { return; }
+        CaApp.langReady = true;
+        LangData.Register();
+        Tr.Init("zan-cardarena");
+    }
+    // 统一按钮：外文更长，标签按按钮宽度缩字号
+    static bool Btn(double x, double y, double w, double h, string label, int col, bool enabled, double fs) {
+        return Ui.Button(x, y, w, h, label, col, enabled, Tr.Fit(label, w - 16, fs, 9));
+    }
+    // 印章：中日韩用 Kit 的方印（按字排），拉丁/泰文等改用横向长印，字号自适应
+    static void Stamp(double cx, double cy, double size, double t, double angle, string text) {
+        if (Tr.CharWrap() && Tr.Code() != "th") { Ui.SealStamp(cx, cy, size, t, angle, text); return; }
+        double sc = t < 0.18 ? 2.6 - 1.6 * Ease.OutCubic(t / 0.18) : 1.0;
+        double a = t < 0.18 ? t / 0.18 : 1.0;
+        double fs = Tr.Fit(text, size * 1.9, size * 0.3, 10);
+        double w = Math.Max(size, G.Measure(text, fs) + size * 0.35); double h = size * 0.62;
+        if (G.PushBox(cx, cy, w + 12, h + 12, sc, angle, a)) {
+            double x = 6; double y = 6;
+            G.RRect(x, y, w, h, h * 0.12, 0xFFD3261E);
+            G.RStroke(x + h * 0.1, y + h * 0.1, w - h * 0.2, h * 0.8, h * 0.08, 0xFFFFE9D6, h * 0.05);
+            G.TextC(x + w / 2, y + h / 2, text, 0xFFFFEFE0, fs, true);
+            G.PopBox();
+        }
+    }
+
+    public void Start(GuiHost h) {
+        this.host = h;
+        CaApp.InitLang();
+        KitWin.Init(h, "zan-cardarena");
+        if (Environment.GetEnvironmentVariable("KIT_GPU") != "1") { Canvas.SetBackend(0); }
+        Sfx.Init("zan-cardarena");
+        CaSound.Init();
+        this.fx = new Kit.Fx();
+        this.anims = new List<PlayAnim>();
+        this.handT = new List<double>();
+        this.blog = new List<string>();
+        this.runAch = new List<int>();
+        this.dispHp = new double[2];
+        string prof = Environment.GetEnvironmentVariable("CA_PROFILE");
+        this.meta = new Meta(prof == null || prof == "" ? "profile3" : prof);
+        this.ApplyVolumes();
+        CaSound.StartMusic();
+        this.tour = Environment.GetEnvironmentVariable("CA_TOUR");
+        this.screen = SMenu;
+        bool touring = this.tour != null && this.tour != "";
+        if (Tr.NeedsPick() && !touring) { this.langReturn = -1; this.screen = SLang; }
+        else if (this.meta.tutorialDone == 0 && !touring) { this.StartTutorial(); }
+    }
+    int langReturn = -1;   // -1 = 首次启动（选完进入教学/主菜单）
+
+    // 语言选择页：首次启动 + 设置页进入
+    void DrawLang() {
+        this.Header(Tr.T("lang.title", "选择语言"), Tr.T("lang.sub", "可以随时在设置里更改"));
+        Ui.Panel(200, 120, 880, 470, 18);
+        if (Tr.Picker(240, 160, 800, 400)) { this.LangChanged(); }
+        if (CaApp.Btn(540, 612, 200, 52, Tr.T("lang.ok", "确定"), 0xFFB0452B, true, 20)) { this.LangDone(); }
+    }
+    void LangChanged() {
+        Db.Reset();
+        if (this.battle != null) { this.battle.f[0].name = Db.Hero(this.battle.f[0].hero).name; this.battle.f[1].name = Db.Hero(this.battle.f[1].hero).name; }
+    }
+    void LangDone() {
+        Tr.Set(Tr.Code());
+        Db.Reset();
+        if (this.langReturn >= 0) { this.screen = this.langReturn; this.screenT = 0; return; }
+        if (this.meta.tutorialDone == 0) { this.StartTutorial(); } else { this.Go(SMenu); }
+    }
+
+    void ApplyVolumes() {
+        Sfx.sfxGain = this.meta.sfxVol / 10.0;
+        CaSound.SetMusicGain(0.3 * this.meta.musicVol / 10.0);
+    }
+
+    void Toast(string s) { this.toast = s; this.toastT = 2.6; }
+    void Go(int s) { this.screen = s; this.screenT = 0; this.showDeck = false; this.paused = false; this.confirmAbandon = false; }
+    static int Today() { return (int)(DateTime.GetCurrentUnixMilliseconds() / 86400000L); }
+    static int DailySeed() { return CaApp.Today() * 7919 + 13; }
+    double Speed() { return this.meta.fastAnim == 1 ? 1.7 : 1.0; }
+
+    // ------------------------------------------------------------------ 存档
+    void SaveRun() { if (this.run != null && !this.run.over && this.mode == 0) { this.meta.SetRunSave(this.run.Serialize()); } }
+    bool HasRun() { return this.meta.RunSave() != ""; }
+    bool LoadRun() {
+        Run r = new Run();
+        if (!r.Restore(this.meta.RunSave())) { this.meta.SetRunSave(""); this.Toast(Tr.T("load_run.1", "存档已损坏，已忽略")); return false; }
+        this.run = r; this.mode = 0;
+        return true;
+    }
+
+    // ------------------------------------------------------------------ 流程：开局
+    void NewRun(int hero, int asc, bool daily) {
+        this.mode = 0;
+        this.run = new Run();
+        int seed = daily ? CaApp.DailySeed() : (int)(DateTime.GetCurrentUnixMilliseconds() % 1000000000L) + 7;
+        this.run.Start(hero, asc, seed, daily);
+        this.meta.runs = this.meta.runs + 1;
+        for (int i = 0; i < this.run.deck.Count; i = i + 1) { this.meta.GetCard(this.run.deck[i] >> 1); }
+        for (int i = 0; i < this.run.relics.Count; i = i + 1) { this.meta.GetRelic(this.run.relics[i]); }
+        this.meta.Save();
+        this.SaveRun();
+        this.runAch.Clear();
+        this.Go(SMap);
+        this.TurnBannerMap();
+        Sfx.Deal();
+    }
+    void TurnBannerMap() { this.turnText = CaApp.ActName(this.run.act); this.turnBanner = 0; }
+    static string ActName(int a) {
+        string[] n = new string[] { Tr.T("act_name.1", "第一幕 · 砂之回廊"), Tr.T("act_name.2", "第二幕 · 镜月看台"), Tr.T("act_name.3", "第三幕 · 王座之巅") };
+        return n[a];
+    }
+
+    void EnterNode(int row, int col) {
+        Run r = this.run;
+        r.row = row; r.col = col;
+        r.floors = r.floors + 1;
+        int t = r.CurrentNode();
+        Sfx.Deal();
+        if (t == Node.Fight || t == Node.Elite || t == Node.Boss) { this.StartRunBattle(t); }
+        else if (t == Node.Event) { this.evId = r.PickEvent(); this.evResult = null; this.Go(SEvent); }
+        else if (t == Node.Shop) {
+            r.GenShop();
+            for (int i = 0; i < r.shop.Count; i = i + 1) { if (r.shop[i].kind == 0) { this.meta.SeeCard(r.shop[i].value >> 1); } if (r.shop[i].kind == 1) { this.meta.SeeRelic(r.shop[i].value); } }
+            this.Go(SShop);
+        }
+        else if (t == Node.Rest) { this.Go(SRest); }
+        else if (t == Node.Treasure) {
+            r.rewardCards.Clear(); r.bossRelics.Clear();
+            r.rewardGold = 15 + r.rng.Range(20);
+            r.rewardRelic = r.RollRelic(r.rng.Range(100) < 65 ? 0 : 1);
+            this.rewardIsTreasure = true;
+            this.EnterReward();
+        }
+    }
+
+    void BackToMap() {
+        Run r = this.run;
+        if (r.row >= Run.Rows) {
+            r.act = r.act + 1;
+            r.hp = r.maxHp;
+            r.GenMap();
+            this.Go(SMap);
+            this.TurnBannerMap();
+            CaSound.Level();
+            this.Toast(Tr.F("act.enter", "生命全部恢复——进入{0}", CaApp.ActName(r.act)));
+        } else { this.Go(SMap); }
+        this.SaveRun();
+        this.meta.Save();
+    }
+
+    // ------------------------------------------------------------------ 战斗
+    void StartRunBattle(int nodeType) {
+        this.battle = this.run.MakeBattle(nodeType);
+        Fighter op = this.battle.f[1];
+        for (int i = 0; i < op.deck.Count; i = i + 1) { this.meta.SeeCard(op.deck[i] >> 1); }
+        this.BeginBattleUi();
+        HeroDef fd = Db.Hero(op.hero);
+        string kind = nodeType == Node.Boss ? Tr.T("start_run_battle.1", "首领") : (nodeType == Node.Elite ? Tr.T("start_run_battle.2", "精英") : Tr.T("start_run_battle.3", "对手"));
+        this.Log(kind + "：" + fd.title + "「" + fd.name + "」");
+        if (nodeType == Node.Boss || nodeType == Node.Elite) { CaSound.Roar(); this.fx.Shake(8); }
+    }
+    void StartDuel(int hero) {
+        this.mode = 1;
+        this.runAch.Clear();
+        KRng r = new KRng((int)(DateTime.GetCurrentUnixMilliseconds() % 1000000000L) + 3);
+        int foe = r.Range(Db.PlayableHeroes - 1);
+        if (foe >= hero) { foe = foe + 1; }
+        this.duelFoe = foe;
+        Fighter me = new Fighter(hero, Db.Hero(hero).hp, this.DuelDeck(hero, r));
+        Fighter op = new Fighter(foe, Db.Hero(foe).hp, this.DuelDeck(foe, r));
+        this.battle = new Battle(me, op, r.Next() + 1);
+        this.battle.Begin();
+        this.BeginBattleUi();
+        this.Log(Tr.F("duel.log", "自由对决：{0}「{1}」 · {2}", Db.Hero(foe).title, Db.Hero(foe).name, CaApp.TierName(this.duelTier)));
+    }
+    List<int> DuelDeck(int hero, KRng r) {
+        List<int> d = new List<int>();
+        HeroDef h = Db.Hero(hero);
+        for (int i = 0; i < h.starter.Length; i = i + 1) { d.Add(h.starter[i] * 2); }
+        List<int> pool = Db.Pool(hero, -1);
+        for (int i = 0; i < 6; i = i + 1) { d.Add(pool[r.Range(pool.Count)] * 2 + (r.Range(100) < 30 ? 1 : 0)); }
+        return d;
+    }
+    static string TierName(int t) { string[] n = new string[] { Tr.T("tier_name.1", "新手"), Tr.T("tier_name.2", "老练"), Tr.T("tier_name.3", "大师") }; return n[t]; }
+
+    void StartTutorial() {
+        this.mode = 2;
+        List<int> deck = new List<int>();
+        HeroDef h = Db.Hero(0);
+        for (int i = 0; i < h.starter.Length; i = i + 1) { deck.Add(h.starter[i] * 2); }
+        Fighter me = new Fighter(0, 70, deck);
+        List<int> dd = new List<int>();
+        for (int i = 0; i < 6; i = i + 1) { dd.Add(Db.CardId("木桩反击") * 2); }
+        Fighter op = new Fighter(Db.Dummy, 26, dd);
+        op.maxEnergy = 1; op.handSize = 2;
+        this.battle = new Battle(me, op, 77);
+        this.battle.Begin();
+        // 固定首手牌，便于分步教学
+        int s = Db.Strike * 2; int d = Db.Defend * 2;
+        me.hand.Clear();
+        me.hand.Add(s); me.hand.Add(d); me.hand.Add(Db.Kindle * 2); me.hand.Add(s); me.hand.Add(d);
+        me.deck.Clear();
+        for (int i = 0; i < 3; i = i + 1) { me.deck.Add(s); me.deck.Add(d); }
+        me.deck.Add(Db.CardId("炎舞斩") * 2); me.deck.Add(Db.CardId("烈焰斩") * 2);
+        this.BeginBattleUi();
+        this.tutStep = 0;
+        this.Log(Tr.T("start_tutorial.1", "新手教学：训练木人"));
+    }
+
+    void BeginBattleUi() {
+        this.anims.Clear(); this.handT.Clear(); this.blog.Clear();
+        this.endT = -1; this.aiTimer = -1; this.paused = false;
+        this.dispHp[0] = this.battle.f[0].hp; this.dispHp[1] = this.battle.f[1].hp;
+        this.Go(SBattle);
+        this.ProcessEvents();
+        this.SyncHand();
+        this.TurnBanner(Tr.T("begin_battle_ui.1", "你的回合"));
+    }
+    void TurnBanner(string s) { this.turnText = s; this.turnBanner = 0; }
+    void Log(string s) { this.blog.Add(s); if (this.blog.Count > 40) { this.blog.RemoveAt(0); } }
+    void SyncHand() {
+        List<int> hand = this.battle.f[0].hand;
+        int k = 0;
+        while (this.handT.Count < hand.Count) { this.handT.Add(-0.08 * k); k = k + 1; }
+        while (this.handT.Count > hand.Count) { this.handT.RemoveAt(this.handT.Count - 1); }
+    }
+    bool Busy() { return this.anims.Count > 0 || this.endT >= 0 || this.battle.winner >= 0; }
+
+    bool TutAllows(int code) {
+        if (this.mode != 2 || this.tutStep < 0) { return true; }
+        int id = code >> 1;
+        if (this.tutStep == 0) { return id == Db.Strike; }
+        if (this.tutStep == 2) { return id == Db.Defend; }
+        if (this.tutStep == 3) { return id == Db.Kindle; }
+        return this.tutStep >= 6;
+    }
+
+    void PlayerPlay(int idx) {
+        if (this.battle == null || this.battle.turn != 0 || this.Busy() || this.paused) { return; }
+        Fighter me = this.battle.f[0];
+        if (idx < 0 || idx >= me.hand.Count) { return; }
+        if (!this.TutAllows(me.hand[idx])) { Sfx.Tick(); return; }
+        if (!this.battle.CanPlay(0, idx)) {
+            int c = this.battle.CostOf(0, me.hand[idx]);
+            this.Toast(c == -2 ? Tr.T("player_play.1", "这张牌无法打出") : Tr.F("battle.no_energy", "能量不足：需要 {0} 点能量", c == -1 ? Tr.T("player_play.2", "至少 1") : Convert.ToString(c)));
+            Sfx.Tick();
+            this.shakeP = 0.3;
+            return;
+        }
+        PlayAnim a = new PlayAnim();
+        a.side = 0; a.card = me.hand[idx];
+        double cx; double cy;
+        this.HandPos(idx, me.hand.Count, out cx, out cy);
+        a.fx = cx; a.fy = cy;
+        int type = Db.Of(a.card).type;
+        this.battle.Play(0, idx);
+        this.handT.RemoveAt(idx);
+        this.anims.Add(a);
+        CaSound.Card();
+        Sfx.Deal();
+        if (this.mode == 2) {
+            if (this.tutStep == 0 || this.tutStep == 2 || this.tutStep == 3) { this.tutStep = this.tutStep + 1; }
+        }
+    }
+    void EnemyPlay(int idx) {
+        PlayAnim a = new PlayAnim();
+        a.side = 1; a.card = this.battle.f[1].hand[idx];
+        a.fx = 880; a.fy = 70;
+        this.battle.Play(1, idx);
+        this.anims.Add(a);
+        CaSound.Card();
+    }
+    void EndPlayerTurn() {
+        if (this.battle == null || this.battle.turn != 0 || this.Busy() || this.paused) { return; }
+        if (this.mode == 2 && this.tutStep >= 0 && this.tutStep < 5) { Sfx.Tick(); return; }
+        Sfx.Button();
+        this.battle.EndTurn();
+        this.handT.Clear();
+        this.ProcessEvents();
+        if (this.battle.winner < 0) { this.TurnBanner(Tr.T("end_player_turn.1", "对手回合")); this.aiTimer = 0.8 / this.Speed(); }
+        if (this.mode == 2 && this.tutStep == 5) { this.tutStep = 6; }
+    }
+
+    int EnemySkill() {
+        if (this.mode == 1) { return this.duelTier; }
+        if (this.mode == 2) { return 0; }
+        if (this.run.foeBoss) { return 2; }
+        return this.run.act >= 1 ? 2 : 1;
+    }
+
+    void ProcessEvents() {
+        List<BEv> evs = this.battle.evs;
+        for (int i = 0; i < evs.Count; i = i + 1) {
+            BEv e = evs[i];
+            double px = e.side == 0 ? 110 : 640; double py = e.side == 0 ? 510 : 115;
+            if (e.kind == BEv.Damage || e.kind == BEv.Turret) {
+                if (e.value > 0) {
+                    this.fx.Text(px, py - 20, "-" + Convert.ToString(e.value), e.kind == BEv.Turret ? 0xFFFFC04A : 0xFFFF5A4A, e.value >= 15 ? 40 : 30);
+                    this.fx.Burst(px, py, 10 + Math.Min(30, e.value), 0xFFE0364A, 260, 4);
+                    this.fx.Shake(Math.Min(14, 3 + e.value * 0.5));
+                    if (e.side == 0) { this.hurtP = 1; this.fx.Flash(0xFFFF2020, 0.5); } else { this.hurtE = 1; }
+                    CaSound.Hit(e.value >= 12);
+                    if (e.value >= 15) { Sfx.Stamp(); }
+                }
+                if (e.blocked > 0) {
+                    this.fx.Text(px + 56, py + 10, Tr.F("fx.blocked", "格挡 {0}", Convert.ToString(e.blocked)), 0xFF8EC8FF, 20);
+                    this.fx.Burst(px, py, 8, 0xFF8EC8FF, 200, 3);
+                    CaSound.Block();
+                }
+            } else if (e.kind == BEv.Block) {
+                this.fx.Text(px, py - 34, Tr.F("fx.block", "+{0} 护甲", Convert.ToString(e.value)), 0xFF8EC8FF, 22);
+                this.fx.Burst(px, py, 10, 0xFF8EC8FF, 160, 3.5);
+                CaSound.Block();
+            } else if (e.kind == BEv.Heal) {
+                this.fx.Text(px, py - 34, "+" + Convert.ToString(e.value), 0xFF6AF08A, 26);
+                this.fx.Burst(px, py, 14, 0xFF6AF08A, 160, 3.5);
+                CaSound.Potion();
+            } else if (e.kind == BEv.Status || e.kind == BEv.Passive) {
+                this.fx.Text(px, py + 44, e.text, e.kind == BEv.Passive ? 0xFFFFE08A : 0xFFD8A8FF, 18);
+                CaSound.Bolt();
+            } else if (e.kind == BEv.Relic) {
+                this.relicText = e.text; this.relicFlash = 1.6;
+                this.fx.Text(px, py + 66, e.text, 0xFFFFD36A, 17);
+                Sfx.Mult();
+            } else if (e.kind == BEv.Burn || e.kind == BEv.Poison) {
+                bool burn = e.kind == BEv.Burn;
+                this.fx.Text(px, py - 20, (burn ? Tr.T("process_events.1", "灼烧 -") : Tr.T("process_events.2", "中毒 -")) + Convert.ToString(e.value), burn ? 0xFFFF9A3A : 0xFF8AE05A, 26);
+                this.fx.Burst(px, py + 20, 16, burn ? 0xFFFF7A2A : 0xFF7AD05A, 200, 4);
+                if (e.side == 0) { this.hurtP = 1; } else { this.hurtE = 1; }
+                CaSound.Hurt();
+            } else if (e.kind == BEv.Thorns) {
+                this.fx.Text(px, py - 20, Tr.F("fx.thorns", "反伤 -{0}", Convert.ToString(e.value)), 0xFF7AD08A, 22);
+                if (e.side == 0) { this.hurtP = 1; } else { this.hurtE = 1; }
+                CaSound.Hurt();
+            } else if (e.kind == BEv.Energy) {
+                this.fx.Text(e.side == 0 ? 260 : 640, e.side == 0 ? 560 : 200, Tr.F("fx.energy", "+{0} 能量", Convert.ToString(e.value)), 0xFF8EE0FF, 20);
+                Sfx.Mult();
+            } else if (e.kind == BEv.Draw) {
+                if (e.side == 0) { CaSound.Pick(); }
+            } else if (e.kind == BEv.Shuffle) {
+                if (e.side == 0) { this.fx.Text(1150, 560, Tr.T("process_events.3", "洗牌"), 0xFFE8D8C0, 18); }
+            }
+        }
+        evs.Clear();
+        if (this.battle.winner >= 0 && this.endT < 0) {
+            this.endT = 0;
+            if (this.battle.winner == 0) { Sfx.Win(); this.fx.Confetti(640, 720, 120, 1000); this.fx.Burst(640, 115, 60, 0xFFFFD36A, 420, 6); }
+            else { Sfx.Lose(); this.fx.Shake(12); }
+        }
+    }
+
+    void FinishBattle() {
+        bool won = this.battle.winner == 0;
+        this.lastWon = won;
+        if (this.mode == 2) {
+            this.tutStep = -1;
+            if (this.meta.tutorialDone == 0) { this.meta.tutorialDone = 1; this.meta.AddStardust(3); }
+            this.meta.CheckAch();
+            this.meta.Save();
+            this.Go(SMenu);
+            this.Toast(won ? Tr.T("finish_battle.1", "教学完成！获得 3 星砂——去挑战竞技场吧") : Tr.T("finish_battle.2", "再试一次吧"));
+            return;
+        }
+        if (this.mode == 1) {
+            this.earned = 0;
+            if (won) {
+                this.meta.duelWins = this.meta.duelWins + 1;
+                this.earned = this.duelTier + 1;
+                if (this.duelTier == 2) { this.meta.duelMaster = 1; }
+            } else { this.meta.duelLosses = this.meta.duelLosses + 1; }
+            this.meta.AddStardust(this.earned);
+            this.meta.CheckAch();
+            this.meta.Save();
+            this.endTitle = won ? Tr.T("finish_battle.3", "对决胜利") : Tr.T("finish_battle.4", "对决落败");
+            this.endSub = Tr.F("duel.end_sub", "对手：{0}「{1}」 · {2} AI", Db.Hero(this.duelFoe).title, Db.Hero(this.duelFoe).name, CaApp.TierName(this.duelTier));
+            this.Go(SEnd);
+            return;
+        }
+        Run r = this.run;
+        r.AfterBattle(this.battle);
+        this.meta.MergeRun(r);
+        if (won) {
+            this.meta.fightsWon = this.meta.fightsWon + 1;
+            if (r.foeElite) { this.meta.elitesKilled = this.meta.elitesKilled + 1; if (r.flawlessElite) { this.meta.flawlessElite = 1; } }
+            if (r.foeBoss && r.act == 0) { this.meta.boss1Kills = this.meta.boss1Kills + 1; }
+            if (r.foeBoss && r.act == 1) { this.meta.boss2Kills = this.meta.boss2Kills + 1; }
+        }
+        if (r.over) { this.FinishRun(); return; }
+        this.rewardIsTreasure = false;
+        this.EnterReward();
+    }
+
+    void EnterReward() {
+        Run r = this.run;
+        r.AddGold(r.rewardGold);
+        if (r.rewardRelic >= 0) { r.GainRelic(r.rewardRelic); this.meta.GetRelic(r.rewardRelic); }
+        for (int i = 0; i < r.rewardCards.Count; i = i + 1) { this.meta.SeeCard(r.rewardCards[i] >> 1); }
+        for (int i = 0; i < r.bossRelics.Count; i = i + 1) { this.meta.SeeRelic(r.bossRelics[i]); }
+        this.bossRelicTaken = r.bossRelics.Count == 0;
+        this.cardTaken = r.rewardCards.Count == 0;
+        this.meta.MergeRun(r);
+        this.meta.CheckAch();
+        this.SaveRun();
+        this.Go(SReward);
+        Sfx.Coin();
+    }
+
+    void FinishRun() {
+        Run r = this.run;
+        this.lastWon = r.won;
+        int sd = r.floors / 3 + r.elites + r.bosses * 2 + (r.won ? 5 : 0) + r.asc / 2;
+        this.earned = sd;
+        this.meta.AddStardust(sd);
+        this.meta.MergeRun(r);
+        this.meta.eventsTotal = this.meta.eventsTotal + r.eventsDone;
+        this.meta.goldSpentTotal = this.meta.goldSpentTotal + r.goldSpent;
+        int score = r.Score();
+        this.scoreShown = score;
+        if (score > this.meta.bestScore) { this.meta.bestScore = score; }
+        if (r.daily) {
+            if (this.meta.dailyDay != CaApp.Today()) { this.meta.dailyDay = CaApp.Today(); this.meta.dailyBest = 0; }
+            if (score > this.meta.dailyBest) { this.meta.dailyBest = score; }
+            this.meta.dailyDone = this.meta.dailyDone + 1;
+        }
+        if (r.won) {
+            this.meta.wins = this.meta.wins + 1;
+            this.meta.winsByHero = this.meta.winsByHero | (1 << r.hero);
+            if (r.asc > this.meta.maxAscWon) { this.meta.maxAscWon = r.asc; }
+            if (!r.daily && r.asc >= this.meta.maxAsc && this.meta.maxAsc < Run.MaxAsc) { this.meta.maxAsc = r.asc + 1; }
+            if (r.deck.Count <= 15) { this.meta.leanWin = 1; }
+        }
+        int before = this.meta.AchDoneCount();
+        this.meta.CheckAch();
+        this.meta.SetRunSave("");
+        this.meta.Save();
+        HeroDef hd = Db.Hero(r.hero);
+        this.endTitle = r.won ? Tr.T("finish_run.1", "加 冕 为 王") : Tr.T("finish_run.2", "挑 战 结 束");
+        this.endSub = r.won ? Tr.F("end.win_sub", "「{0}」击败了无冕之王赛琉，成为新的竞技场之主！", hd.name)
+            : Tr.F("end.lose_sub", "倒在{0} · 败给了「{1}」", CaApp.ActName(r.act), r.killer);
+        this.Go(SEnd);
+    }
+
+    // ------------------------------------------------------------------ 输入
+    public void Event(GuiHost h, int kind, int code) {
+        if (KitWin.Key(kind, code)) { return; }
+        if (kind == 2 && code == 0) { this.clicked = true; }
+        if (kind != 4) { return; }
+        if (code == 77) { Sfx.ToggleMute(); this.Toast(Sfx.Muted() ? Tr.T("event.1", "声音：关") : Tr.T("event.2", "声音：开")); return; }
+        if (code == 27) { this.Back(h); return; }
+        if (this.screen == SBattle && !this.paused) {
+            if (code == 32 || code == 69 || code == 13) { this.EndPlayerTurn(); return; }
+            if (code >= 49 && code <= 57) { this.PlayerPlay(code - 49); return; }
+        }
+        if (this.screen == SMenu && code == 13) { if (this.HasRun() && this.LoadRun()) { this.Go(SMap); } return; }
+    }
+    // Esc：统一「返回上一层」
+    void Back(GuiHost h) {
+        if (this.showDeck) { this.showDeck = false; return; }
+        if (this.screen == SLang) { this.LangDone(); return; }
+        if (this.screen == SMenu) { if (h != null) { h.RequestStop(); } return; }
+        if (this.screen == SBattle) { this.paused = !this.paused; this.confirmAbandon = false; return; }
+        if (this.screen == SMap) { this.paused = !this.paused; this.confirmAbandon = false; return; }
+        if (this.screen == SSettings) { this.Go(this.settingsReturn); return; }
+        if (this.screen == SHeroes || this.screen == SCodex || this.screen == SAchieve || this.screen == SEnd) { this.Go(SMenu); return; }
+        if (this.screen == SShop || this.screen == SRest) { this.BackToMap(); return; }
+        if (this.screen == SPick) { this.Toast(Tr.T("back.1", "请选择一张牌")); return; }
+    }
+    public void FixedUpdate(GuiHost h, int dt) { }
+
+    public void Update(GuiHost h, int dms) {
+        double dt = Math.Min(0.05, Math.Max(0.001, dms / 1000.0));
+        this.mx = G.MouseX(h.MouseX()); this.my = G.MouseY(h.MouseY());
+        KitWin.Update();
+        this.Step(dt);
+        if (this.tourDone) { h.RequestStop(); }
+    }
+    public bool tourDone;
+    // 无头巡演：锁屏时 GuiHost 不调 Update，直接用固定步长驱动逻辑并离屏截图
+    public void RunHeadlessTour() {
+        this.Start(null);
+        int guard = 0;
+        while (!this.tourDone && guard < 20000) { guard = guard + 1; this.Step(1.0 / 30); }
+    }
+    void Step(double dt) {
+        this.time = this.time + dt;
+        this.screenT = this.screenT + dt;
+        this.fx.Update(dt);
+        if (this.toastT > 0) { this.toastT = this.toastT - dt; }
+        if (this.relicFlash > 0) { this.relicFlash = this.relicFlash - dt; }
+        if (this.resetT > 0) { this.resetT = this.resetT - dt; if (this.resetT <= 0) { this.resetStage = 0; } }
+        this.turnBanner = this.turnBanner + dt;
+        // 成就提示
+        if (this.achShow >= 0) { this.achT = this.achT + dt; if (this.achT > 3.2) { this.achShow = -1; } }
+        else if (this.meta.newAch.Count > 0) { this.achShow = this.meta.newAch[0]; this.meta.newAch.RemoveAt(0); this.achT = 0; this.runAch.Add(this.achShow); CaSound.Level(); }
+        if (this.tour != null && this.tour != "") { this.Tour(dt); }
+        if (this.screen != SBattle || this.paused) { return; }
+        double sp = this.Speed();
+        this.hurtP = Math.Max(0, this.hurtP - dt * 3); this.hurtE = Math.Max(0, this.hurtE - dt * 3);
+        this.shakeP = Math.Max(0, this.shakeP - dt);
+        for (int s = 0; s < 2; s = s + 1) { this.dispHp[s] = Ease.Approach(this.dispHp[s], this.battle.f[s].hp, 9, dt); }
+        for (int i = 0; i < this.handT.Count; i = i + 1) { this.handT[i] = Math.Min(1, this.handT[i] + dt * sp / 0.28); }
+        if (this.anims.Count > 0) {
+            PlayAnim a = this.anims[0];
+            a.t = a.t + dt * sp;
+            if (a.t >= 0.3 && !a.resolved) {
+                a.resolved = true;
+                this.ProcessEvents();
+                this.SyncHand();
+                this.Log(Tr.F("battle.log_play", "{0} 打出「{1}」", a.side == 0 ? Tr.T("step.1", "你") : this.battle.f[1].name, Db.Of(a.card).name + ((a.card & 1) == 1 ? "+" : "")));
+            }
+            if (a.t >= 0.85) { this.anims.RemoveAt(0); }
+        }
+        if (this.battle.turn == 1 && this.battle.winner < 0 && this.anims.Count == 0) {
+            this.aiTimer = this.aiTimer - dt;
+            if (this.aiTimer <= 0) {
+                int pick = this.battle.AiPick(1, this.EnemySkill());
+                if (pick >= 0) { this.EnemyPlay(pick); this.aiTimer = 0.3 / sp; }
+                else {
+                    this.battle.EndTurn();
+                    this.ProcessEvents();
+                    this.SyncHand();
+                    if (this.battle.winner < 0) { this.TurnBanner(Tr.T("begin_battle_ui.1", "你的回合")); Sfx.Tick(); }
+                }
+            }
+        }
+        if (this.endT >= 0 && this.anims.Count == 0) {
+            this.endT = this.endT + dt;
+            if (this.endT > 1.8) { this.endT = -1; this.FinishBattle(); }
+        }
+    }
+
+    // ------------------------------------------------------------------ 绘制
+    public void Render(GuiHost h, Canvas c, double alpha) { this.Frame(c, h.StageWidth(), h.StageHeight()); }
+
+    void Frame(Canvas c, int sw, int sh) {
+        G.Begin(c, sw, sh);
+        Ui.Begin(this.mx, this.my, this.clicked, false, this.time);
+        this.clicked = false;
+        double sx = this.fx.shakeX; double sy = this.fx.shakeY;
+        G.tx = G.tx + sx * G.k; G.ty = G.ty + sy * G.k;
+        this.DrawArena();
+        if (this.screen == SMenu) { this.DrawMenu(); }
+        else if (this.screen == SHeroes) { this.DrawHeroes(); }
+        else if (this.screen == SMap) { this.DrawMap(); }
+        else if (this.screen == SBattle) { this.DrawBattle(); }
+        else if (this.screen == SReward) { this.DrawReward(); }
+        else if (this.screen == SEnd) { this.DrawEnd(); }
+        else if (this.screen == SCodex) { this.DrawCodex(); }
+        else if (this.screen == SEvent) { this.DrawEvent(); }
+        else if (this.screen == SShop) { this.DrawShop(); }
+        else if (this.screen == SRest) { this.DrawRest(); }
+        else if (this.screen == SPick) { this.DrawPick(); }
+        else if (this.screen == SAchieve) { this.DrawAchieve(); }
+        else if (this.screen == SSettings) { this.DrawSettings(); }
+        else if (this.screen == SLang) { this.DrawLang(); }
+        if (this.showDeck) { this.DrawDeckView(); }
+        this.fx.Draw();
+        G.tx = G.tx - sx * G.k; G.ty = G.ty - sy * G.k;
+        this.DrawHint();
+        Ui.DrawTip();
+        Ui.Toast(640, 300, this.toast, this.toastT);
+        this.DrawAchToast();
+        // 转场：每次切屏淡入
+        if (this.screenT < 0.25) { G.Rect(-G.ox, -G.oy, G.stageW, G.stageH, G.A(0xFF06040C, 1 - this.screenT / 0.25)); }
+        this.fx.DrawFlash();
+    }
+
+    void DrawArena() {
+        G.VGrad(-G.ox, -G.oy, G.stageW, G.stageH, 0xFF1A1430, 0xFF0A0812);
+        G.Glow(640, 760, 820, 0xFFC8883A, 70);
+        for (int i = 0; i < 4; i = i + 1) { G.Ring(640, 1080, 760 + i * 70, G.A(0xFF8A6AC8, 0.10 - i * 0.02), 14); }
+        for (int i = 0; i < 18; i = i + 1) {
+            double x = 40 + i * 71;
+            double fl = 0.6 + 0.4 * Math.Sin(this.time * 3 + i * 1.7);
+            double y = 250 + Math.Abs(i - 8.5) * 6;
+            G.Glow(x, y, 26 * fl, 0xFFFFB04A, 90);
+            G.Circle(x, y, 2, 0xFFFFE0A0);
+        }
+        G.Circle(640, 1300, 900, 0x30C8A06A);
+        for (int i = 0; i < 40; i = i + 1) {
+            double px = (i * 97.3 + this.time * (8 + i % 5 * 3)) % 1280;
+            double py = (i * 53.7 + Math.Sin(this.time * 0.5 + i) * 20) % 720;
+            G.Circle(px, py, 1 + (i % 3) * 0.6, G.A(0xFFFFE8B0, 0.25 + 0.2 * Math.Sin(this.time * 2 + i)));
+        }
+    }
+
+    // 通用：标题栏
+    void Header(string title, string sub) {
+        G.TextShadowC(640, 44, title, 0xFFF2D58C, Tr.Fit(title, 900, 30, 16), 0xFF000000, 2);
+        if (sub != "") { G.TextC(640, 80, sub, 0xC0E8D8C0, Tr.Fit(sub, 1180, 15, 10), false); }
+    }
+    void Chip(double x, double y, double w, string text, int col) {
+        G.RRect(x, y, w, 30, 15, 0xA0140E1C);
+        G.RStroke(x, y, w, 30, 15, G.A(col, 0.7), 1.2);
+        G.TextC(x + w / 2, y + 15, text, col, Tr.Fit(text, w - 14, 14, 9), true);
+    }
+
+    // ---------------------------------------------------------------- 主菜单（封面）
+    void DrawMenu() {
+        double bob = Math.Sin(this.time * 1.4) * 3;
+        for (int i = 0; i < 6; i = i + 1) {
+            double a = (i - 2.5) * 7;
+            double x = 640 + (i - 2.5) * 104; double y = 284 + Math.Abs(i - 2.5) * 14 + Math.Sin(this.time * 1.2 + i) * 4;
+            if (G.PushBox(x, y, CaArt.CW * 0.84, CaArt.CH * 0.84, 1.0, a, 0.92)) {
+                CaArt.Card(Db.Hero(i).signature * 2, 0, 0, 0.84, 0, false, false);
+                G.PopBox();
+            }
+        }
+        G.Glow(640, 110, 420, 0xFFFFB04A, 40);
+        G.TextC(646, 110 + bob + 6, Tr.T("draw_menu.1", "星砂竞技场"), 0xC0000000, 84, true);
+        G.TextC(640, 110 + bob, Tr.T("draw_menu.1", "星砂竞技场"), 0xFFF2D58C, 84, true);
+        G.TextC(640, 172, Tr.T("draw_menu.2", "原创卡牌构筑 · 六位斗士 · 三幕晋级路线 · 登顶无冕之王"), 0xFFE8D8F0, 19, false);
+        this.Chip(1040, 16, 110, Tr.F("menu.stardust", "星砂 {0}", Convert.ToString(this.meta.stardust)), 0xFFFFD36A);
+        this.Chip(1160, 16, 104, Tr.F("menu.achs", "成就 {0}/{1}", Convert.ToString(this.meta.AchDoneCount()), Convert.ToString(Meta.AchCount)), 0xFFB8E0FF);
+        double y0 = 404;
+        bool has = this.HasRun();
+        double bx = 420; double bw = 440;
+        if (has) {
+            Run peek = new Run();
+            string info = peek.Restore(this.meta.RunSave()) ? Tr.F("menu.continue_info", "{0} · {1} · 升阶 {2}", Db.Hero(peek.hero).name, CaApp.ActName(peek.act), Convert.ToString(peek.asc)) : "";
+            if (CaApp.Btn(bx, y0, bw, 52, Tr.T("draw_menu.3", "继续挑战"), 0xFFB0452B, true, 21)) { if (this.LoadRun()) { this.Go(SMap); } return; }
+            G.TextC(640, y0 + 64, info, 0xB0E8D8C0, 13, false);
+            y0 = y0 + 78;
+        }
+        if (CaApp.Btn(bx, y0, 214, 50, Tr.T("draw_menu.4", "新的挑战"), has ? 0xFF6A4A8A : 0xFFB0452B, true, 19)) { this.mode = 0; this.selHero = this.FirstUnlocked(); this.selAsc = this.meta.maxAsc; this.Go(SHeroes); return; }
+        int dh = CaApp.DailySeed() % Db.PlayableHeroes;
+        int dm = (CaApp.DailySeed() / 7) % 6;
+        if (CaApp.Btn(bx + 226, y0, 214, 50, Tr.T("draw_menu.5", "每日挑战"), 0xFF2F6A5E, true, 19)) { this.NewRun(dh, 0, true); return; }
+        if (Ui.Hit(bx + 226, y0, 214, 50)) {
+            Ui.Tip(this.mx + 16, this.my + 10, Tr.F("menu.daily_tip_title", "今日：{0}", Db.Hero(dh).name), Tr.F("menu.daily_tip", "规则「{0}」。所有人同一张路线图，今日最佳 {1} 分。", Run.DailyText(dm), Convert.ToString(this.meta.dailyDay == CaApp.Today() ? this.meta.dailyBest : 0)));
+        }
+        double y1 = y0 + 60;
+        if (CaApp.Btn(bx, y1, 140, 44, Tr.T("draw_menu.6", "自由对决"), 0xFF2F5C8E, true, 16)) { this.mode = 1; this.selHero = this.FirstUnlocked(); this.Go(SHeroes); return; }
+        if (CaApp.Btn(bx + 150, y1, 140, 44, Tr.T("draw_menu.7", "卡牌图鉴"), 0xFF4A3A6A, true, 16)) { this.codexTab = 0; this.codexPage = 0; this.Go(SCodex); return; }
+        if (CaApp.Btn(bx + 300, y1, 140, 44, Tr.T("draw_menu.8", "成就"), 0xFF4A3A6A, true, 16)) { this.Go(SAchieve); return; }
+        double y2 = y1 + 54;
+        if (CaApp.Btn(bx, y2, 214, 40, Tr.T("draw_menu.9", "新手教学"), 0xFF3A2E4A, true, 15)) { this.StartTutorial(); return; }
+        if (CaApp.Btn(bx + 226, y2, 214, 40, Tr.T("draw_menu.10", "设置"), 0xFF3A2E4A, true, 15)) { this.settingsReturn = SMenu; this.Go(SSettings); return; }
+        G.RRect(240, 670, 800, 34, 17, 0x60000000);
+        G.TextC(640, 687, Tr.F("menu.stats1", "挑战 {0} 次 · 夺冠 {1} 次 · 最高升阶 {2}", Convert.ToString(this.meta.runs), Convert.ToString(this.meta.wins), Convert.ToString(Math.Max(0, this.meta.maxAscWon)))
+            + " · " + Tr.F("menu.stats2", "最高分 {0} · 图鉴 {1}/{2}", Convert.ToString(this.meta.bestScore), Convert.ToString(this.meta.CardsObtained()), Convert.ToString(Db.ObtainableCount())), 0xFFE8D8C0, 14, false);
+        G.TextR(1268, 704, Version, 0x80E8D8C0, 12, false);
+        G.TextL(12, 704, Tr.T("draw_menu.11", "Enter 继续 · Esc 退出 · M 静音"), 0x70E8D8C0, 12, false);
+    }
+    int FirstUnlocked() { for (int i = 0; i < Db.PlayableHeroes; i = i + 1) { if (this.meta.HeroUnlocked(i)) { return i; } } return 0; }
+
+    // ---------------------------------------------------------------- 选斗士
+    void DrawHeroes() {
+        this.Header(this.mode == 0 ? Tr.T("draw_heroes.1", "新的挑战 · 选择斗士") : Tr.T("draw_heroes.2", "自由对决 · 选择斗士"), Tr.F("heroes.sub", "星砂 {0}（通关、击败精英与首领、完成成就获得），可解锁新斗士", Convert.ToString(this.meta.stardust)));
+        for (int i = 0; i < Db.PlayableHeroes; i = i + 1) {
+            HeroDef hd = Db.Hero(i);
+            double x = 44 + i * 202; double y = 104; double w = 188; double h = 230;
+            bool lock0 = !this.meta.HeroUnlocked(i);
+            bool sel = i == this.selHero;
+            bool hov = Ui.Hit(x, y, w, h);
+            double lift = sel ? -6 : (hov ? -3 : 0);
+            G.Shadow(x, y + 6 + lift, w, h, 12, 16, 0xA0000000);
+            CaArt.Portrait(i, x, y + lift, w, h - 50, this.time, 0, false);
+            G.RRect(x, y + h - 54 + lift, w, 54, 10, 0xE0140E1C);
+            G.TextC(x + w / 2, y + h - 38 + lift, hd.name, 0xFFFFF4E8, 20, true);
+            string th = Tr.F("hero.title_hp", "{0} · {1} 生命", hd.title, Convert.ToString(hd.hp));
+            G.TextC(x + w / 2, y + h - 15 + lift, th, G.A(hd.color2, 0.9), Tr.Fit(th, w - 12, 13, 8), false);
+            if ((this.meta.winsByHero & (1 << i)) != 0) { CaArt.IconAt(Icon.Crown, x + w - 22, y + 22 + lift, 12, 0xFFF0C85A); }
+            G.RStroke(x, y + lift, w, h, 12, sel ? 0xFFFFD36A : G.A(hd.color2, 0.6), sel ? 3 : 1.5);
+            if (lock0) {
+                G.RRect(x, y + lift, w, h, 12, 0xB0080610);
+                G.Circle(x + w / 2, y + 80 + lift, 22, 0xFF3A3448);
+                G.RRect(x + w / 2 - 14, y + 78 + lift, 28, 22, 4, 0xFFB8B0C8);
+                G.Ring(x + w / 2, y + 74 + lift, 10, 0xFFB8B0C8, 3);
+                G.TextC(x + w / 2, y + 128 + lift, Tr.F("heroes.unlock_cost", "{0} 星砂解锁", Convert.ToString(UnlockCost)), 0xFFE8D8C0, 15, true);
+            }
+            if (Ui.Click(x, y, w, h)) { this.selHero = i; Sfx.Tick(); }
+        }
+        HeroDef d = Db.Hero(this.selHero);
+        Ui.Panel(44, 350, 1192, 290, 16);
+        G.TextL(70, 382, d.title + "「" + d.name + "」", 0xFFF2D58C, 24, true);
+        G.TextL(70, 414, d.bio, 0xFFE8D8C0, 15, false);
+        G.RRect(70, 432, 520, 56, 10, 0x40000000);
+        G.TextL(86, 450, Tr.F("hero.passive_label", "被动 · {0}", d.passive), d.color2, 17, true);
+        G.TextL(86, 474, d.passiveDesc, 0xFFF4EAD8, 15, false);
+        int pool = Db.OwnedBy(this.selHero).Count;
+        G.TextL(70, 512, Tr.F("heroes.pool", "专属卡池 {0} 张 · 初始牌组 {1} 张", Convert.ToString(pool), Convert.ToString(d.starter.Length)), 0xFFCDB58A, 15, true);
+        Tr.TextWrap(70, 528, 540, this.StarterText(d), 0xFFE8D8C0, 14, 20);
+        G.TextC(722, 366, Tr.T("draw_heroes.3", "专属牌"), 0xFFCDB58A, 14, true);
+        CaArt.Card(d.signature * 2, 657, 378, 0.72, 0, false, true);
+        bool lockd = !this.meta.HeroUnlocked(this.selHero);
+        double rx = 860;
+        if (lockd) {
+            bool can = this.meta.stardust >= UnlockCost;
+            if (CaApp.Btn(rx, 470, 340, 60, Tr.F("heroes.unlock_btn", "解锁（{0} 星砂）", Convert.ToString(UnlockCost)), can ? 0xFF6A4A8A : 0xFF3A3448, can, 20)) {
+                this.meta.stardust = this.meta.stardust - UnlockCost;
+                this.meta.unlocked = this.meta.unlocked | (1 << this.selHero);
+                this.meta.CheckAch(); this.meta.Save();
+                CaSound.Level();
+                this.fx.Burst(1030, 500, 50, d.color2, 380, 5);
+                this.Toast(Tr.F("heroes.unlocked", "解锁了「{0}」！", d.name));
+            }
+            if (!can) { G.TextC(rx + 170, 552, Tr.F("heroes.short", "还差 {0} 星砂", Convert.ToString(UnlockCost - this.meta.stardust)), 0xA0E8D8C0, 14, false); }
+        } else if (this.mode == 0) {
+            G.TextC(rx + 170, 380, Tr.T("draw_heroes.4", "升阶难度"), 0xFFCDB58A, 15, true);
+            if (CaApp.Btn(rx, 396, 50, 44, "◀", 0xFF3A2E4A, this.selAsc > 0, 18)) { this.selAsc = this.selAsc - 1; }
+            if (CaApp.Btn(rx + 290, 396, 50, 44, "▶", 0xFF3A2E4A, this.selAsc < this.meta.maxAsc, 18)) { this.selAsc = this.selAsc + 1; }
+            G.RRect(rx + 58, 396, 224, 44, 10, 0x60000000);
+            G.TextC(rx + 170, 418, Tr.F("asc.label", "升阶 {0}", Convert.ToString(this.selAsc)) + (this.selAsc == 0 ? Tr.T("draw_heroes.5", "（标准）") : ""), this.selAsc > 0 ? 0xFFFF9A7A : 0xFFFFF4E8, 18, true);
+            string at = this.selAsc == 0 ? Tr.F("asc.hint0", "通关后解锁升阶 1（已解锁至 {0}）", Convert.ToString(this.meta.maxAsc)) : Tr.F("asc.stack", "叠加：{0}", Run.AscText(this.selAsc));
+            G.TextC(rx + 170, 456, at, 0xB0E8D8C0, 13, false);
+            if (CaApp.Btn(rx, 486, 340, 60, Tr.T("draw_heroes.6", "出战！"), 0xFFB0452B, true, 22)) { this.NewRun(this.selHero, this.selAsc, false); return; }
+            if (this.HasRun()) { G.TextC(rx + 170, 566, Tr.T("draw_heroes.7", "注意：开新局会覆盖当前进行中的挑战"), 0xC0FF9A7A, 13, false); }
+        } else {
+            G.TextC(rx + 170, 380, Tr.T("draw_heroes.8", "对手 AI"), 0xFFCDB58A, 15, true);
+            for (int i = 0; i < 3; i = i + 1) {
+                if (CaApp.Btn(rx + i * 116, 396, 108, 44, CaApp.TierName(i), i == this.duelTier ? 0xFFB0452B : 0xFF3A2E4A, true, 17)) { this.duelTier = i; }
+            }
+            string[] td = new string[] { Tr.T("draw_heroes.9", "随手出牌，适合熟悉卡组"), Tr.T("draw_heroes.10", "按局面估值出牌"), Tr.T("draw_heroes.11", "整回合前瞻规划，胜利奖励 3 星砂") };
+            G.TextC(rx + 170, 456, td[this.duelTier], 0xB0E8D8C0, 13, false);
+            if (CaApp.Btn(rx, 486, 340, 60, Tr.T("draw_heroes.12", "开始对决"), 0xFFB0452B, true, 22)) { this.StartDuel(this.selHero); return; }
+        }
+        if (CaApp.Btn(44, 656, 140, 44, Tr.T("draw_heroes.13", "返回"), 0xFF3A2E4A, true, 16)) { this.Go(SMenu); }
+    }
+    string StarterText(HeroDef d) {
+        string list = ""; List<int> seen = new List<int>();
+        for (int i = 0; i < d.starter.Length; i = i + 1) {
+            if (seen.Contains(d.starter[i])) { continue; }
+            seen.Add(d.starter[i]);
+            int n = 0;
+            for (int k = 0; k < d.starter.Length; k = k + 1) { if (d.starter[k] == d.starter[i]) { n = n + 1; } }
+            list = list + (list == "" ? "" : "  ") + Db.Card(d.starter[i]).name + (n > 1 ? "×" + Convert.ToString(n) : "");
+        }
+        return list;
+    }
+
+    // ---------------------------------------------------------------- 顶栏（路线 / 商店等共用）
+    void RunBar() {
+        Run r = this.run;
+        HeroDef hd = Db.Hero(r.hero);
+        G.RRect(0, 0, 1280, 64, 0, 0xC0100A18);
+        G.Rect(0, 63, 1280, 1.5, 0x60E8C45A);
+        CaArt.Portrait(r.hero, 14, 6, 44, 52, this.time, 0, true);
+        string nt = hd.name + " · " + hd.title;
+        G.TextL(68, 20, nt, 0xFFFFF4E8, Tr.Fit(nt, 176, 15, 9), true);
+        G.RRect(68, 34, 170, 16, 8, 0xFF2A1416);
+        G.RGrad(68, 34, Math.Max(16, 170.0 * r.hp / r.maxHp), 16, 8, 0xFFF0606A, 0xFFB8283A);
+        G.TextC(153, 42, Convert.ToString(r.hp) + " / " + Convert.ToString(r.maxHp), 0xFFFFFFFF, 12, true);
+        Ui.Coin(262, 32, 11);
+        G.TextL(280, 32, Convert.ToString(r.gold), 0xFFFFD25A, 18, true);
+        G.TextL(340, 32, (r.daily ? Tr.F("map.daily", "每日挑战 · {0}", Run.DailyText(r.dailyMod)) : Tr.F("asc.label", "升阶 {0}", Convert.ToString(r.asc))), 0xC0E8D8C0, 13, false);
+        // 遗物
+        double rx = 560;
+        for (int i = 0; i < r.relics.Count; i = i + 1) {
+            double cx = rx + (i % 18) * 34; double cy = 22 + (i / 18) * 26;
+            if (i >= 36) { break; }
+            CaArt.Relic(r.relics[i], cx, cy, 13, false);
+            if (Ui.Hit(cx - 14, cy - 14, 28, 28)) { RelicDef d = Db.Relic(r.relics[i]); Ui.Tip(Math.Min(this.mx, 1020), 70, d.name, d.desc); }
+        }
+        if (CaApp.Btn(1180, 14, 88, 36, Tr.F("map.deck_btn", "牌组 {0}", Convert.ToString(r.deck.Count)), 0xFF4A3A6A, true, 14)) { this.showDeck = true; }
+    }
+
+    // ---------------------------------------------------------------- 路线图
+    double NodeX(int row) { return row >= Run.Rows ? 1150 : 150 + row * 132; }
+    double NodeY(int col) { return 190 + col * 112; }
+    void DrawMap() {
+        Run r = this.run;
+        this.RunBar();
+        G.TextShadowC(640, 96, CaApp.ActName(r.act), 0xFFF2D58C, 24, 0xFF000000, 2);
+        G.TextC(640, 124, Tr.T("draw_map.1", "点击发光的节点前进 · 越靠右越接近首领"), 0x90E8D8C0, 13, false);
+        // 连线
+        for (int row = 0; row < Run.Rows; row = row + 1) {
+            for (int c = 0; c < Run.Cols; c = c + 1) {
+                double x0 = this.NodeX(row); double y0 = this.NodeY(c);
+                if (row == Run.Rows - 1) { G.Line(x0, y0, this.NodeX(Run.Rows), 360, 0x50E8D8C0, 2); continue; }
+                int m = r.edges[row * Run.Cols + c];
+                for (int d = 0; d < Run.Cols; d = d + 1) {
+                    if ((m & (1 << d)) == 0) { continue; }
+                    bool walked = row == r.row && c == r.col;
+                    G.Line(x0, y0, this.NodeX(row + 1), this.NodeY(d), walked ? 0xC0FFD36A : 0x40E8D8C0, walked ? 3 : 2);
+                }
+            }
+        }
+        int hoverType = -1;
+        for (int row = 0; row <= Run.Rows; row = row + 1) {
+            int cols = row >= Run.Rows ? 1 : Run.Cols;
+            for (int c = 0; c < cols; c = c + 1) {
+                double x = this.NodeX(row); double y = row >= Run.Rows ? 360 : this.NodeY(c);
+                int t = r.NodeAt(row, c);
+                bool reach = r.Reachable(row, c);
+                bool past = row < r.row || (row == r.row && c == r.col);
+                bool here = row == r.row && c == r.col;
+                double rad = row >= Run.Rows ? 46 : 26;
+                if (reach) {
+                    double p = 0.5 + 0.5 * Math.Sin(this.time * 4 + c);
+                    G.Glow(x, y, rad * 2.2, 0xFFFFD36A, (int)(60 + 60 * p));
+                    if (Ui.Hit(x - rad, y - rad, rad * 2, rad * 2)) { rad = rad * 1.12; hoverType = t; }
+                }
+                double alpha = reach || here ? 1.0 : (past ? 0.45 : 0.62);
+                if (row >= Run.Rows) {
+                    int boss = r.act == 0 ? Db.Boss1 : (r.act == 1 ? Db.Boss2 : Db.Boss3);
+                    CaArt.Portrait(boss, x - 50, y - 62, 100, 124, this.time, 0, true);
+                    G.TextC(x, y + 80, Tr.F("map.boss", "首领 · {0}", Db.Hero(boss).name), 0xFFFF9A7A, 15, true);
+                    if (reach) { G.RStroke(x - 54, y - 66, 108, 132, 14, 0xFFFFD36A, 3); }
+                } else {
+                    CaArt.NodeIcon(t, x, y, rad, alpha);
+                }
+                if (here) { G.Ring(x, y, rad + 6, 0xFFFFF4E8, 2.5); }
+                if (reach && Ui.Click(x - rad, y - rad, rad * 2, rad * 2) && !this.paused) { this.EnterNode(row, c); return; }
+            }
+        }
+        // 图例
+        string[] tip = new string[] { Tr.T("draw_map.2", "普通对决：赢得金币与卡牌"), Tr.T("draw_map.3", "精英：更强的对手，必掉遗物"), Tr.T("draw_map.4", "奇遇：随机事件，有得有失"), Tr.T("draw_map.5", "商店：买卡、买遗物、移除卡牌"), Tr.T("draw_map.6", "篝火：休息回血，或锻造升级一张牌"), Tr.T("draw_map.7", "宝箱：直接获得遗物"), Tr.T("start_run_battle.1", "首领") };
+        double lx = 150;
+        for (int t = 0; t < 6; t = t + 1) {
+            CaArt.NodeIcon(t, lx + t * 170, 650, 14, 1);
+            G.TextL(lx + t * 170 + 22, 650, Node.Name(t), 0xC0E8D8C0, 14, true);
+        }
+        if (hoverType >= 0) { Ui.Tip(this.mx + 18, this.my + 12, Node.Name(hoverType), tip[hoverType]); }
+        if (this.turnBanner < 1.6) { this.BannerStrip(this.turnText, 0xFFFFE08A); }
+        if (this.paused) { this.DrawPause(); }
+    }
+
+    void BannerStrip(string text, int col) {
+        double tt = this.turnBanner;
+        double al = tt < 0.2 ? tt / 0.2 : (tt > 1.2 ? Math.Max(0, (1.6 - tt) / 0.4) : 1);
+        G.Rect(0, 330, 1280, 60, G.A(0xB0000000, al));
+        G.Rect(0, 330, 1280, 1.5, G.A(0xFFFFD36A, al));
+        G.Rect(0, 388.5, 1280, 1.5, G.A(0xFFFFD36A, al));
+        double sl = (1 - Ease.OutCubic(Math.Min(1, tt / 0.35))) * 80;
+        G.TextC(640 + sl, 360, text, G.A(col, al), 30, true);
+    }
+
+    // ---------------------------------------------------------------- 战斗
+    void HandPos(int i, int n, out double x, out double y) {
+        double spacing = Math.Min(128, 720.0 / Math.Max(1, n));
+        double total = spacing * (n - 1);
+        x = 640 - total / 2 + i * spacing - CaArt.CW / 2;
+        y = 530 + Math.Abs(i - (n - 1) / 2.0) * 4;
+    }
+
+    void DrawFighter(int side) {
+        Fighter f = this.battle.f[side];
+        HeroDef hd = Db.Hero(f.hero);
+        double x = side == 0 ? 30 : 560; double y = side == 0 ? 410 : 18;
+        double w = 160; double h = 190;
+        double hurt = side == 0 ? this.hurtP : this.hurtE;
+        double jx = hurt > 0 ? Math.Sin(this.time * 60) * hurt * 5 : 0;
+        if (this.battle.turn == side && this.battle.winner < 0) { G.Glow(x + w / 2, y + h / 2, 150, hd.color2, 70); }
+        G.Shadow(x, y + 6, w, h, 12, 16, 0xA0000000);
+        CaArt.Portrait(f.hero, x + jx, y, w, h, this.time, hurt, true);
+        if (f.elite || f.boss) { this.Chip(x + 30, y - 12, 100, f.boss ? Tr.T("start_run_battle.1", "首领") : Tr.T("start_run_battle.2", "精英"), f.boss ? 0xFFFF8AE0 : 0xFFFFD36A); }
+        if (this.battle.winner >= 0 && this.battle.winner != side) { G.RRect(x, y, w, h, 12, 0x90000000); CaApp.Stamp(x + w / 2, y + h / 2, 80, 1, 0, Tr.T("draw_fighter.1", "败北")); }
+        G.RRect(x, y + h - 30, w, 30, 8, 0xD0140E1C);
+        G.TextC(x + w / 2, y + h - 15, hd.name + " · " + hd.title, 0xFFFFF4E8, Tr.Fit(hd.name + " · " + hd.title, w - 10, 14, 8), true);
+        double by = y + h + 8;
+        G.RRect(x, by, w, 20, 10, 0xFF2A1416);
+        double frac = Math.Max(0, this.dispHp[side]) / f.maxHp;
+        double realFrac = (double)f.hp / f.maxHp;
+        if (frac > realFrac) { G.RRect(x, by, Math.Max(20, w * frac), 20, 10, 0xFFFFE0A0); }
+        G.RGrad(x, by, Math.Max(20, w * Math.Min(frac, realFrac)), 20, 10, 0xFFF0606A, 0xFFB8283A);
+        G.RStroke(x, by, w, 20, 10, 0x80000000, 1);
+        G.TextC(x + w / 2, by + 10, Convert.ToString((int)Math.Round(this.dispHp[side])) + " / " + Convert.ToString(f.maxHp), 0xFFFFFFFF, 14, true);
+        if (f.block > 0) {
+            double sx = x + w - 6; double sy = y + h - 40;
+            CaArt.IconAt(Icon.Shield, sx, sy, 22, 0xFF8EC8FF);
+            G.TextC(sx, sy - 2, Convert.ToString(f.block), 0xFFFFFFFF, 18, true);
+        }
+        // 状态与阵式
+        double bx = x + w + 12; double bcy = y + 22;
+        double cx = bx; double lim = side == 0 ? 960 : 960;
+        int row = 0;
+        string[] lab = new string[] { Tr.T("draw_fighter.2", "力量"), Tr.T("draw_fighter.3", "坚韧"), Tr.T("draw_fighter.4", "灼烧"), Tr.T("draw_fighter.5", "中毒"), Tr.T("draw_fighter.6", "虚弱"), Tr.T("draw_fighter.7", "易伤"), Tr.T("draw_fighter.8", "荆棘"), Tr.T("draw_fighter.9", "永久荆棘"), Tr.T("draw_fighter.10", "护甲保留"), Tr.T("draw_fighter.11", "机关"), Tr.T("draw_fighter.12", "每回合力量"), Tr.T("draw_fighter.13", "每回合护甲"), Tr.T("draw_fighter.14", "每回合毒"), Tr.T("draw_fighter.15", "每回合灼烧"), Tr.T("draw_fighter.16", "额外抽牌"), Tr.T("draw_fighter.17", "额外能量"), Tr.T("draw_fighter.18", "秘术伤害"), Tr.T("draw_fighter.19", "连击护甲"), Tr.T("draw_fighter.20", "飞刃") };
+        int[] val = new int[] { f.str, f.dex, f.burn, f.poison, f.weakT, f.vuln, f.thorns, f.thornsPerm, f.keepBlock, f.powTurret, f.powStr, f.powBlock, f.powPoison, f.powBurn, f.powDraw, f.powEnergy, f.powArcane, f.powComboBlock, f.powBlade };
+        int[] col = new int[] { 0xFFFF9A4A, 0xFF8EC8FF, 0xFFFF5A2A, 0xFF8AE05A, 0xFFA8A8C8, 0xFFE06AE0, 0xFF7AD08A, 0xFF7AD08A, 0xFF8EC8FF, 0xFFFFC04A,
+            0xFFFF9A4A, 0xFF8EC8FF, 0xFF8AE05A, 0xFFFF5A2A, 0xFFB8E0FF, 0xFF8EE0FF, 0xFFE0B8FF, 0xFF8EC8FF, 0xFFB8A8FF };
+        for (int i = 0; i < lab.Length; i = i + 1) {
+            if (val[i] == 0) { continue; }
+            double bw = G.Measure(lab[i] + " " + Convert.ToString(val[i]), 13) + 18;
+            if (cx + bw > lim) { row = row + 1; cx = bx; }
+            if (row > 4) { break; }
+            cx = cx + CaArt.Badge(cx, bcy + row * 28, lab[i], val[i], col[i]);
+        }
+        if (Ui.Hit(x, y, w, h)) { Ui.Tip(x + w + 10, y + 40, Tr.F("hero.passive_label", "被动 · {0}", hd.passive), hd.passiveDesc); }
+    }
+
+    void DrawBattle() {
+        Battle b = this.battle;
+        Fighter me = b.f[0]; Fighter op = b.f[1];
+        G.Ring(640, 330, 150, 0x30FFE0A0, 2);
+        G.Ring(640, 330, 110, 0x18FFE0A0, 1);
+        string stageText = this.mode == 0 ? CaApp.ActName(this.run.act) : (this.mode == 1 ? Tr.F("battle.duel_stage", "自由对决 · {0}", CaApp.TierName(this.duelTier)) : Tr.T("draw_menu.9", "新手教学"));
+        G.TextL(24, 26, stageText, 0xFFF2D58C, 17, true);
+        G.TextL(24, 50, Tr.F("battle.round", "第 {0} 回合", Convert.ToString(b.round)), 0xB0E8D8C0, 14, false);
+        // 遗物栏
+        for (int i = 0; i < me.relics.Count && i < 12; i = i + 1) {
+            double cx = 36 + (i % 6) * 32; double cy = 82 + (i / 6) * 30;
+            CaArt.Relic(me.relics[i], cx, cy, 12, false);
+            if (Ui.Hit(cx - 13, cy - 13, 26, 26)) { RelicDef d = Db.Relic(me.relics[i]); Ui.Tip(cx + 14, cy + 10, d.name, d.desc); }
+        }
+        int on = op.hand.Count;
+        for (int i = 0; i < on && i < 10; i = i + 1) { CaArt.Back(780 + i * 22, 36, 0.4, true); }
+        G.TextL(780, 124, Tr.F("battle.foe_info", "手牌 {0} · 牌库 {1} · 能量 {2}", Convert.ToString(on), Convert.ToString(op.deck.Count), Convert.ToString(op.energy) + "/" + Convert.ToString(op.maxEnergy)), 0x90E8D8C0, 13, false);
+        this.DrawFighter(1);
+        this.DrawFighter(0);
+        // 战况
+        G.RRect(990, 150, 270, 200, 12, 0x50000000);
+        G.TextL(1004, 168, Tr.T("draw_battle.1", "战况"), 0xFFCDB58A, 14, true);
+        int n = this.blog.Count; int first = Math.Max(0, n - 7);
+        for (int i = first; i < n; i = i + 1) { G.TextL(1004, 194 + (i - first) * 22, this.blog[i], i == n - 1 ? 0xFFFFF4E8 : 0x90E8D8C0, 13, false); }
+        // 能量
+        double ex = 260; double ey = 610;
+        G.Glow(ex, ey, 60, 0xFF3A8AD8, 120);
+        G.Circle(ex, ey + 3, 34, 0x90000000);
+        G.Circle(ex, ey, 33, 0xFF1A3A5A);
+        G.Circle(ex, ey - 1, 29, me.energy > 0 ? 0xFF3A8AD8 : 0xFF2A3A4A);
+        G.Ring(ex, ey, 33, 0xFFB8E0FF, 2);
+        G.TextC(ex, ey, Convert.ToString(me.energy) + "/" + Convert.ToString(me.maxEnergy + me.powEnergy), 0xFFFFFFFF, 22, true);
+        G.TextC(ex, ey + 46, Tr.T("draw_battle.2", "能量"), 0xB0B8E0FF, 13, true);
+        // 牌堆
+        CaArt.Back(1090, 560, 0.5, true);
+        G.TextC(1122, 670, Tr.F("battle.draw_pile", "牌库 {0}", Convert.ToString(me.deck.Count)), 0xFFE8D8C0, 13, true);
+        G.RRect(1176, 560, 65, 90, 6, 0x40000000);
+        G.RStroke(1176, 560, 65, 90, 6, 0x60E8D8C0, 1);
+        G.TextC(1208, 605, Convert.ToString(me.discard.Count), 0xFFE8D8C0, 22, true);
+        G.TextC(1208, 670, Tr.T("draw_battle.3", "弃牌"), 0xFFE8D8C0, 13, true);
+        if (me.exhausted.Count > 0) { G.TextC(1165, 692, Tr.F("battle.exhausted", "消耗 {0}", Convert.ToString(me.exhausted.Count)), 0x80E8D8C0, 12, false); }
+        bool myTurn = b.turn == 0 && !this.Busy();
+        bool anyPlayable = false;
+        for (int i = 0; i < me.hand.Count; i = i + 1) { if (b.CanPlay(0, i)) { anyPlayable = true; } }
+        int ecol = myTurn ? (anyPlayable ? 0xFF8A5A2A : 0xFFC8682A) : 0xFF4A4050;
+        if (myTurn && !anyPlayable) { G.Glow(1165, 495, 110, 0xFFFFB04A, (int)(60 + 40 * Math.Sin(this.time * 5))); }
+        string el = myTurn ? Tr.T("draw_battle.4", "结束回合") : (b.winner >= 0 ? Tr.T("draw_battle.5", "对局结束") : (b.turn == 0 ? Tr.T("draw_battle.6", "结算中…") : Tr.T("draw_battle.7", "对手行动中…")));
+        if (CaApp.Btn(1080, 470, 170, 52, el, ecol, myTurn, 19)) { this.EndPlayerTurn(); }
+        G.TextC(1165, 536, Tr.T("draw_battle.8", "空格 / E"), 0x80E8D8C0, 12, false);
+        if (CaApp.Btn(1180, 12, 84, 34, Tr.T("draw_battle.9", "暂停"), 0xFF3A2E4A, true, 14)) { this.paused = true; }
+        // 手牌
+        List<int> hand = me.hand;
+        this.hoverIdx = -1;
+        int hn = hand.Count;
+        for (int i = hn - 1; i >= 0; i = i - 1) {
+            double x; double y;
+            this.HandPos(i, hn, out x, out y);
+            if (Ui.Hit(x, y, CaArt.CW, CaArt.CH) && this.anims.Count == 0 && !this.paused) { this.hoverIdx = i; break; }
+        }
+        for (int i = 0; i < hn; i = i + 1) {
+            if (i == this.hoverIdx) { continue; }
+            double x; double y;
+            this.HandPos(i, hn, out x, out y);
+            double t = i < this.handT.Count ? Ease.OutCubic(Math.Max(0, this.handT[i])) : 1;
+            if (t < 0.02) { continue; }
+            double dx = x + (1120 - x) * (1 - t); double dy = y + (600 - y) * (1 - t);
+            bool can = b.CanPlay(0, i) || b.turn != 0;
+            CaArt.Card(hand[i], dx, dy, 1.0, 0, b.turn == 0 && !can, true);
+            if (b.turn == 0 && can && !this.Busy() && this.TutAllows(hand[i])) { G.RStroke(dx - 1, dy - 1, CaArt.CW + 2, CaArt.CH + 2, 11, G.A(0xFF8AFFB0, 0.45 + 0.25 * Math.Sin(this.time * 4)), 1.5); }
+            if (i < 9) { G.TextC(dx + CaArt.CW - 12, dy + CaArt.CH - 10, Convert.ToString(i + 1), 0x70FFFFFF, 11, true); }
+        }
+        if (this.hoverIdx >= 0) {
+            int i = this.hoverIdx;
+            double x; double y;
+            this.HandPos(i, hn, out x, out y);
+            bool can = b.CanPlay(0, i);
+            double hs = 1.22;
+            double hx = x + CaArt.CW / 2 - CaArt.CW * hs / 2; double hy = 720 - CaArt.CH * hs - 8;
+            CaArt.Card(hand[i], hx, hy, hs, can && b.turn == 0 ? 0.9 : 0, b.turn == 0 && !can, true);
+            if (Ui.Click(x, y, CaArt.CW, CaArt.CH) || Ui.Click(hx, hy, CaArt.CW * hs, CaArt.CH * hs)) { this.PlayerPlay(i); }
+        }
+        if (this.anims.Count > 0) {
+            PlayAnim a = this.anims[0];
+            double t = a.t;
+            double cx; double cy; double sc; double al = 1;
+            if (t < 0.3) {
+                double e = Ease.OutCubic(t / 0.3);
+                cx = a.fx + CaArt.CW / 2 + (640 - a.fx - CaArt.CW / 2) * e;
+                cy = a.fy + CaArt.CH / 2 + (330 - a.fy - CaArt.CH / 2) * e;
+                sc = (a.side == 0 ? 1.0 : 0.5) + (1.3 - (a.side == 0 ? 1.0 : 0.5)) * e;
+            } else {
+                cx = 640; cy = 330; sc = 1.3;
+                if (t > 0.65) { double e = (t - 0.65) / 0.2; al = 1 - e; cy = 330 + (a.side == 0 ? -1 : 1) * e * 40; }
+            }
+            if (t > 0.3 && t < 0.5) { G.Glow(640, 330, 220 * (t - 0.3) / 0.2 + 60, 0xFFFFD36A, (int)(160 * (1 - (t - 0.3) / 0.2))); }
+            if (G.PushBox(cx, cy, CaArt.CW * sc, CaArt.CH * sc, 1, 0, Ease.Clamp01(al))) {
+                CaArt.Card(a.card, 0, 0, sc, 0, false, true);
+                G.PopBox();
+            }
+        }
+        if (this.turnBanner < 1.3) {
+            double tt = this.turnBanner;
+            double al = tt < 0.2 ? tt / 0.2 : (tt > 1.0 ? (1.3 - tt) / 0.3 : 1);
+            G.Rect(0, 300, 1280, 60, G.A(0xB0000000, al));
+            G.Rect(0, 300, 1280, 1.5, G.A(0xFFFFD36A, al));
+            G.Rect(0, 358.5, 1280, 1.5, G.A(0xFFFFD36A, al));
+            double sl = (1 - Ease.OutCubic(Math.Min(1, tt / 0.35))) * 80;
+            G.TextC(640 + sl, 330, this.turnText, G.A(this.turnText == Tr.T("begin_battle_ui.1", "你的回合") ? 0xFFFFE08A : 0xFFFF9A7A, al), 32, true);
+        }
+        if (this.endT >= 0 && this.endT > 0.3) {
+            double al = Math.Min(1, (this.endT - 0.3) * 2);
+            bool won = b.winner == 0;
+            G.TextShadowC(640, 330, won ? Tr.T("draw_battle.10", "胜 利") : Tr.T("draw_battle.11", "败 北"), G.A(won ? 0xFFFFE08A : 0xFFFF7A6A, al), 64, G.A(0xFF000000, al), 3);
+        }
+        if (this.mode == 2 && this.tutStep >= 0) { this.DrawTutorial(); }
+        if (this.paused) { this.DrawPause(); }
+    }
+
+    // ---------------------------------------------------------------- 教学覆盖层（挖空高亮 + 提示）
+    void DrawTutorial() {
+        if (this.paused || this.anims.Count > 0 || this.battle.turn != 0 || this.endT >= 0) {
+            if (this.tutStep == 6 && this.battle.turn == 0 && this.anims.Count == 0 && this.endT < 0) { } else { return; }
+        }
+        double hx = 0; double hy = 0; double hw = 0; double hh = 0; string text = ""; bool clickGo = false;
+        Fighter me = this.battle.f[0];
+        if (this.tutStep == 0 || this.tutStep == 2 || this.tutStep == 3) {
+            int want = this.tutStep == 0 ? Db.Strike : (this.tutStep == 2 ? Db.Defend : Db.Kindle);
+            int idx = -1;
+            for (int i = 0; i < me.hand.Count; i = i + 1) { if ((me.hand[i] >> 1) == want) { idx = i; break; } }
+            if (idx < 0) { this.tutStep = this.tutStep + 1; return; }
+            this.HandPos(idx, me.hand.Count, out hx, out hy); hw = CaArt.CW; hh = CaArt.CH;
+            string[] t = new string[] { Tr.T("draw_tutorial.1", "第 1 步：点击高亮的「斩击」打出它——攻击牌会自动打向对手。"), "", Tr.T("draw_tutorial.2", "第 3 步：打出「格挡」获得护甲。护甲会先吸收对手下回合的伤害。"), Tr.T("draw_tutorial.3", "第 4 步：打出「余烬」施加灼烧：对手每回合开始掉血，层数逐回合减少。") };
+            text = t[this.tutStep];
+        } else if (this.tutStep == 1) {
+            hx = 220; hy = 570; hw = 80; hh = 100; clickGo = true;
+            text = Tr.T("draw_tutorial.4", "第 2 步：出牌会消耗能量（左下宝石）。卡牌左上角的数字就是费用，能量每回合回满。");
+        } else if (this.tutStep == 4) {
+            hx = 730; hy = 18; hw = 260; hh = 80; clickGo = true;
+            text = Tr.T("draw_tutorial.5", "第 5 步：状态显示在头像右侧。鼠标悬停头像，可以查看斗士的被动技能。");
+        } else if (this.tutStep == 5) {
+            hx = 1076; hy = 464; hw = 178; hh = 64;
+            text = Tr.T("draw_tutorial.6", "第 6 步：能量用完了。点击「结束回合」，轮到对手行动。");
+        } else if (this.tutStep == 6) {
+            hx = 26; hy = 406; hw = 168; hh = 230; clickGo = true;
+            text = Tr.T("draw_tutorial.7", "对手的攻击先打在护甲上，护甲在你的回合开始时清空。现在，自由出牌击败木人吧！");
+        } else { return; }
+        double a = 0.55;
+        G.Rect(-G.ox, -G.oy, G.stageW, hy + G.oy, G.A(0xFF000000, a));
+        G.Rect(-G.ox, hy + hh, G.stageW, G.stageH, G.A(0xFF000000, a));
+        G.Rect(-G.ox, hy, hx + G.ox, hh, G.A(0xFF000000, a));
+        G.Rect(hx + hw, hy, G.stageW, hh, G.A(0xFF000000, a));
+        double p = 0.6 + 0.4 * Math.Sin(this.time * 5);
+        G.RStroke(hx - 4, hy - 4, hw + 8, hh + 8, 12, G.A(0xFFFFD36A, p), 3);
+        double bw = 520; double bh = 74;
+        double bx = Math.Max(20, Math.Min(1280 - bw - 20, hx + hw / 2 - bw / 2));
+        double by = hy > 360 ? hy - bh - 24 : hy + hh + 24;
+        G.Shadow(bx, by, bw, bh, 12, 16, 0xC0000000);
+        G.RRect(bx, by, bw, bh, 12, 0xF51A1228);
+        G.RStroke(bx, by, bw, bh, 12, 0xFFE2B85C, 1.5);
+        Tr.TextWrap(bx + 18, by + 12, bw - 36, text, 0xFFFFF1CF, 16, 22);
+        if (clickGo) {
+            G.TextR(bx + bw - 14, by + bh - 12, Tr.T("draw_tutorial.8", "点击任意处继续 ▶"), 0xC0FFD36A, 12, true);
+            if (Ui.clicked) { Ui.clicked = false; this.tutStep = this.tutStep == 6 ? 7 : this.tutStep + 1; Sfx.Tick(); }
+        }
+        if (CaApp.Btn(1150, 60, 110, 32, Tr.T("draw_tutorial.9", "跳过教学"), 0xFF3A2E4A, true, 13)) { this.tutStep = 7; }
+        else if (!clickGo && Ui.clicked && !Ui.Hit(hx, hy, hw, hh)) { Ui.clicked = false; }
+    }
+
+    void DrawPause() {
+        Ui.Dim(0.65);
+        double w = 400; double h = 384; double x = 640 - w / 2; double y = 160;
+        Ui.Panel(x, y, w, h, 18);
+        G.TextC(640, y + 46, Tr.T("draw_pause.1", "暂 停"), 0xFFF2D58C, 30, true);
+        if (CaApp.Btn(x + 60, y + 80, w - 120, 48, Tr.T("draw_pause.2", "继续"), 0xFFB0452B, true, 19)) { this.paused = false; }
+        if (CaApp.Btn(x + 60, y + 138, w - 120, 44, Tr.T("draw_menu.10", "设置"), 0xFF3A2E4A, true, 17)) { this.settingsReturn = this.screen; this.paused = false; this.screen = SSettings; this.screenT = 0; return; }
+        if (CaApp.Btn(x + 60, y + 192, w - 120, 44, Tr.T("draw_pause.3", "查看牌组"), 0xFF4A3A6A, this.run != null || this.battle != null, 17)) { this.showDeck = true; }
+        bool inRun = this.mode == 0 && this.run != null;
+        string q = inRun ? Tr.T("draw_pause.4", "保存并回到主菜单") : Tr.T("draw_pause.5", "回到主菜单");
+        if (CaApp.Btn(x + 60, y + 246, w - 120, 44, q, 0xFF5B4630, true, 17)) {
+            this.paused = false;
+            if (inRun) { this.SaveRun(); }
+            this.Go(SMenu);
+            return;
+        }
+        if (inRun) {
+            string ab = this.confirmAbandon ? Tr.T("draw_pause.6", "再点一次：确认放弃本局") : Tr.T("draw_pause.7", "放弃本局挑战");
+            if (CaApp.Btn(x + 60, y + 300, w - 120, 44, ab, 0xFF7A2A2A, true, 16)) {
+                if (!this.confirmAbandon) { this.confirmAbandon = true; }
+                else { this.paused = false; this.run.over = true; this.run.killer = Tr.T("draw_pause.8", "放弃"); this.FinishRun(); }
+            }
+        }
+        G.TextC(640, y + h - 14, this.screen == SBattle ? Tr.T("draw_pause.9", "战斗中退出：下次从本节点重新开战") : Tr.T("draw_pause.10", "Esc 继续"), 0x80E8D8C0, 12, false);
+    }
+
+    void DrawDeckView() {
+        Ui.Dim(0.92);
+        List<int> deck = new List<int>();
+        if (this.run != null && this.mode == 0) { for (int i = 0; i < this.run.deck.Count; i = i + 1) { deck.Add(this.run.deck[i]); } }
+        else if (this.battle != null) {
+            Fighter me = this.battle.f[0];
+            for (int i = 0; i < me.deck.Count; i = i + 1) { deck.Add(me.deck[i]); }
+            for (int i = 0; i < me.hand.Count; i = i + 1) { deck.Add(me.hand[i]); }
+            for (int i = 0; i < me.discard.Count; i = i + 1) { deck.Add(me.discard[i]); }
+        }
+        G.TextC(640, 30, Tr.F("deck.title", "牌组 · {0} 张（点击任意处关闭）", Convert.ToString(deck.Count)), 0xFFF2D58C, 22, true);
+        this.SortCodes(deck);
+        double s = deck.Count > 36 ? 0.5 : 0.62;
+        double cw = CaArt.CW * s + 6; double ch = CaArt.CH * s + 6;
+        int per = (int)(1240 / cw);
+        for (int i = 0; i < deck.Count; i = i + 1) {
+            double x = 640 - per * cw / 2.0 + (i % per) * cw;
+            double y = 56 + (i / per) * ch;
+            if (y > 720 - ch) { break; }
+            CaArt.Card(deck[i], x, y, s, 0, false, true);
+        }
+        if (Ui.clicked) { Ui.clicked = false; this.showDeck = false; }
+    }
+    void SortCodes(List<int> l) {
+        for (int i = 0; i < l.Count; i = i + 1) { for (int j = i + 1; j < l.Count; j = j + 1) { if (l[j] < l[i]) { int t = l[i]; l[i] = l[j]; l[j] = t; } } }
+    }
+
+    // ---------------------------------------------------------------- 奖励
+    void DrawReward() {
+        Run r = this.run;
+        double t = this.screenT;
+        this.RunBar();
+        G.TextShadowC(640, 104, this.rewardIsTreasure ? Tr.T("draw_reward.1", "宝 箱") : Tr.T("draw_reward.2", "胜 利 ！"), 0xFFFFE08A, 40, 0xFF000000, 3);
+        double y = 134;
+        double cx = 640;
+        string line = Tr.F("reward.gold", "+{0} 金币", Convert.ToString(r.rewardGold));
+        if (r.rewardRelic >= 0) { line = line + " · " + Tr.F("reward.relic", "遗物「{0}」", Db.Relic(r.rewardRelic).name); }
+        G.TextC(cx, y + 10, line, 0xFFFFD25A, 18, true);
+        if (r.rewardRelic >= 0) {
+            CaArt.Relic(r.rewardRelic, 640, y + 62, 30, false);
+            G.TextC(640, y + 108, Db.Relic(r.rewardRelic).desc, 0xFFE8D8C0, 14, false);
+            y = y + 110;
+        }
+        if (r.bossRelics.Count > 0) {
+            G.TextC(640, y + 34, this.bossRelicTaken ? Tr.T("draw_reward.3", "首领遗物已领取") : Tr.T("draw_reward.4", "选择一件首领遗物（必选）"), 0xFFFF8AE0, 17, true);
+            for (int i = 0; i < r.bossRelics.Count; i = i + 1) {
+                int id = r.bossRelics[i];
+                double bx = 640 + (i - (r.bossRelics.Count - 1) / 2.0) * 300;
+                bool hov = Ui.Hit(bx - 140, y + 54, 280, 96);
+                G.RRect(bx - 140, y + 54, 280, 96, 12, hov && !this.bossRelicTaken ? 0x70402060 : 0x50000000);
+                CaArt.Relic(id, bx - 100, y + 102, 26, false);
+                G.TextL(bx - 66, y + 82, Db.Relic(id).name, 0xFFFFF4E8, 16, true);
+                Tr.TextWrap(bx - 66, y + 92, 196, Db.Relic(id).desc, 0xC0E8D8C0, 12, 16);
+                if (!this.bossRelicTaken && Ui.Click(bx - 140, y + 54, 280, 96)) {
+                    r.GainRelic(id); this.meta.GetRelic(id); this.bossRelicTaken = true; CaSound.Chest();
+                    this.fx.Burst(bx, y + 100, 40, 0xFFFF8AE0, 360, 5);
+                    this.SaveRun();
+                }
+            }
+            y = y + 150;
+        }
+        if (r.rewardCards.Count > 0) {
+            G.TextC(640, y + 42, this.cardTaken ? Tr.T("draw_reward.5", "已选择卡牌") : Tr.F("reward.pick", "选择一张牌加入牌组（当前 {0} 张），也可以跳过", Convert.ToString(r.deck.Count)), 0xFFE8D8C0, 16, false);
+            double s = r.bossRelics.Count > 0 ? 1.0 : 1.3;
+            double w = CaArt.CW * s; double h = CaArt.CH * s;
+            int n = r.rewardCards.Count;
+            for (int i = 0; i < n; i = i + 1) {
+                double p = Ease.OutBack(Ease.Clamp01((t - 0.1 - i * 0.1) * 3));
+                double x = 640 - n * (w + 40) / 2.0 + 20 + i * (w + 40);
+                double yy = y + 62 + (1 - p) * 60;
+                bool hov = Ui.Hit(x, yy, w, h) && !this.cardTaken;
+                if (G.PushBox(x + w / 2, yy + h / 2, w, h, hov ? 1.06 : 1.0, 0, Ease.Clamp01(p) * (this.cardTaken ? 0.35 : 1))) {
+                    CaArt.Card(r.rewardCards[i], 0, 0, s, hov ? 0.9 : 0, false, true);
+                    G.PopBox();
+                }
+                CardDef d = Db.Of(r.rewardCards[i]);
+                G.TextC(x + w / 2, yy + h + 16, CaArt.RarityName(d.rarity) + (d.owner >= 0 ? " · " + Db.Hero(d.owner).name : Tr.T("draw_reward.6", " · 中立")), d.rarity >= 2 ? 0xFFF0C85A : 0xB0E8D8C0, 13, true);
+                if (!this.cardTaken && Ui.Click(x, yy, w, h) && t > 0.35) {
+                    r.deck.Add(r.rewardCards[i]);
+                    this.meta.GetCard(r.rewardCards[i] >> 1);
+                    this.cardTaken = true;
+                    CaSound.Chest();
+                    this.fx.Burst(x + w / 2, yy + h / 2, 40, 0xFFFFD36A, 380, 5);
+                    this.Toast(Tr.F("reward.added", "「{0}」加入了牌组", d.name));
+                    this.meta.CheckAch();
+                    this.SaveRun();
+                }
+            }
+        }
+        bool canGo = this.bossRelicTaken;
+        string go = this.cardTaken || r.rewardCards.Count == 0 ? Tr.T("draw_reward.7", "继续前进") : Tr.T("draw_reward.8", "跳过卡牌，继续");
+        if (CaApp.Btn(640 - 130, 650, 260, 48, go, canGo ? 0xFFB0452B : 0xFF3A2E4A, canGo, 18)) { this.BackToMap(); return; }
+    }
+
+    // ---------------------------------------------------------------- 奇遇
+    void DrawEvent() {
+        Run r = this.run;
+        this.RunBar();
+        Ui.Panel(190, 96, 900, 580, 18);
+        G.TextShadowC(640, 140, Tr.F("event.header", "奇遇 · {0}", Run.EventTitle(this.evId)), 0xFFF2D58C, 28, 0xFF000000, 2);
+        // 插画：程序化剪影
+        G.RRect(240, 176, 800, 200, 14, 0x60000000);
+        G.Glow(640, 276, 260, 0xFF8A7AFF, 80);
+        int[] ic = new int[] { Icon.Crown, Icon.Drop, Icon.Eye, Icon.Hammer, Icon.Orb, Icon.Moon, Icon.Skull, Icon.Heart, Icon.Orb, Icon.Sword, Icon.Star, Icon.Shield, Icon.Fist, Icon.Wind };
+        double bob = Math.Sin(this.time * 1.5) * 6;
+        CaArt.IconAt(ic[this.evId], 640, 276 + bob, 70, 0xFFE8D8FF);
+        for (int i = 0; i < 12; i = i + 1) {
+            double a = this.time * 0.4 + i * 0.52;
+            G.Circle(640 + Math.Cos(a) * 180, 276 + Math.Sin(a) * 70, 2, 0x80FFE8B0);
+        }
+        Tr.TextWrap(260, 394, 760, Run.EventText(this.evId), 0xFFF0E4CC, 17, 26);
+        if (this.evResult == null) {
+            List<string> opts = r.EventOptions(this.evId);
+            for (int i = 0; i < opts.Count; i = i + 1) {
+                string o = opts[i];
+                bool ok = Txt.First(o) != "×";
+                string label = ok ? o : o.Substring(Txt.First(o).Length);
+                if (CaApp.Btn(290, 456 + i * 58, 700, 48, label, ok ? (i == opts.Count - 1 && opts.Count > 1 && (o == Tr.T("draw_event.1", "离开")) ? 0xFF3A2E4A : 0xFF6A4A8A) : 0xFF2A2630, ok, 16)) {
+                    int before = r.relics.Count; int deckBefore = r.deck.Count;
+                    this.evResult = r.ResolveEvent(this.evId, i);
+                    for (int k = before; k < r.relics.Count; k = k + 1) { this.meta.GetRelic(r.relics[k]); }
+                    for (int k = deckBefore; k < r.deck.Count; k = k + 1) { this.meta.GetCard(r.deck[k] >> 1); }
+                    CaSound.Chest();
+                    this.SaveRun();
+                }
+            }
+        } else {
+            G.RRect(290, 456, 700, 56, 12, 0x50000000);
+            G.TextC(640, 484, this.evResult, 0xFFFFE08A, 17, true);
+            string go = r.pendingPick > 0 ? Tr.T("draw_event.2", "选择卡牌") : (r.pendingEliteFight ? Tr.T("draw_event.3", "迎战！") : Tr.T("draw_reward.7", "继续前进"));
+            if (CaApp.Btn(640 - 120, 590, 240, 50, go, 0xFFB0452B, true, 18)) {
+                if (r.pendingPick > 0) { this.OpenPick(r.pendingPick); }
+                else if (r.pendingEliteFight) { r.pendingEliteFight = false; this.StartRunBattle(Node.Elite); }
+                else { this.BackToMap(); }
+                return;
+            }
+        }
+    }
+
+    void OpenPick(int mode) {
+        this.pickMode = mode;
+        string[] t = new string[] { "", Tr.T("open_pick.1", "选择一张牌升级"), Tr.T("open_pick.2", "选择一张牌移除"), Tr.T("open_pick.3", "选择一张牌复制"), Tr.T("open_pick.4", "选择一张牌变换") };
+        this.pickTitle = t[mode];
+        this.Go(SPick);
+    }
+    void DrawPick() {
+        Run r = this.run;
+        this.RunBar();
+        this.HeaderAt(100, this.pickTitle, this.pickMode == 1 ? Tr.T("draw_pick.1", "悬停查看升级后的效果") : "");
+        double s = r.deck.Count > 30 ? 0.62 : 0.72;
+        double cw = CaArt.CW * s + 10; double ch = CaArt.CH * s + 10;
+        int per = (int)(1200 / cw);
+        int hover = -1;
+        for (int i = 0; i < r.deck.Count; i = i + 1) {
+            double x = 640 - per * cw / 2.0 + (i % per) * cw;
+            double y = 150 + (i / per) * ch;
+            bool ok = r.PickValid(this.pickMode, r.deck[i]);
+            bool hov = ok && Ui.Hit(x, y, CaArt.CW * s, CaArt.CH * s);
+            CaArt.Card(r.deck[i], x, y - (hov ? 6 : 0), s, hov ? 0.9 : 0, !ok, true);
+            if (hov) { hover = i; }
+            if (ok && Ui.Click(x, y, CaArt.CW * s, CaArt.CH * s)) {
+                string res = r.ApplyPick(this.pickMode, i);
+                for (int k = 0; k < r.deck.Count; k = k + 1) { this.meta.GetCard(r.deck[k] >> 1); }
+                this.Toast(res);
+                CaSound.Level();
+                this.meta.MergeRun(r); this.meta.CheckAch();
+                this.BackToMap();
+                return;
+            }
+        }
+        if (hover >= 0 && this.pickMode == 1) {
+            int code = r.deck[hover];
+            double px = this.mx > 640 ? 60 : 900;
+            G.RRect(px - 16, 300, 340, 260, 14, 0xE0140E1C);
+            CaArt.Card(code, px, 330, 1.0, 0, false, true);
+            G.TextC(px + 150, 420, "▶", 0xFFFFD36A, 26, true);
+            CaArt.Card(code | 1, px + 175, 330, 1.0, 0.6, false, true);
+        }
+    }
+    void HeaderAt(double y, string title, string sub) {
+        G.TextShadowC(640, y, title, 0xFFF2D58C, 26, 0xFF000000, 2);
+        if (sub != "") { G.TextC(640, y + 30, sub, 0xC0E8D8C0, 14, false); }
+    }
+
+    // ---------------------------------------------------------------- 商店
+    void DrawShop() {
+        Run r = this.run;
+        this.RunBar();
+        this.HeaderAt(100, Tr.T("draw_shop.1", "星砂集市"), Tr.T("draw_shop.2", "商人掂了掂你的钱袋：“看中什么尽管挑。”"));
+        double s = 0.95;
+        for (int i = 0; i < r.shop.Count; i = i + 1) {
+            ShopItem it = r.shop[i];
+            if (it.kind != 0) { continue; }
+            double x = 90 + i * 160; double y = 160;
+            bool can = !it.sold && r.gold >= it.price;
+            bool hov = Ui.Hit(x, y, CaArt.CW * s, CaArt.CH * s) && !it.sold;
+            if (!it.sold) { CaArt.Card(it.value, x, y - (hov ? 6 : 0), s, hov && can ? 0.8 : 0, !can, true); }
+            else { G.RRect(x, y, CaArt.CW * s, CaArt.CH * s, 10, 0x40000000); G.TextC(x + CaArt.CW * s / 2, y + 80, Tr.T("draw_shop.3", "已售出"), 0x80E8D8C0, 16, true); }
+            if (!it.sold) {
+                Ui.Coin(x + 40, y + CaArt.CH * s + 20, 9);
+                G.TextL(x + 54, y + CaArt.CH * s + 20, Convert.ToString(it.price), can ? 0xFFFFD25A : 0xFFFF7A6A, 16, true);
+                if (Ui.Click(x, y, CaArt.CW * s, CaArt.CH * s)) {
+                    if (r.Buy(i)) { this.meta.GetCard(it.value >> 1); Sfx.Coin(); this.fx.Burst(x + 60, y + 80, 30, 0xFFFFD25A, 300, 4); this.SaveRun(); }
+                    else { this.Toast(Tr.T("draw_shop.4", "金币不足")); Sfx.Tick(); }
+                }
+            }
+        }
+        // 遗物与服务
+        double ry = 430;
+        G.TextL(90, ry - 20, Tr.T("draw_shop.5", "遗物"), 0xFFCDB58A, 16, true);
+        int k = 0;
+        for (int i = 0; i < r.shop.Count; i = i + 1) {
+            ShopItem it = r.shop[i];
+            if (it.kind != 1) { continue; }
+            double x = 90 + k * 250; k = k + 1;
+            RelicDef d = Db.Relic(it.value);
+            bool can = !it.sold && r.gold >= it.price;
+            G.RRect(x, ry, 236, 110, 12, Ui.Hit(x, ry, 236, 110) && !it.sold ? 0x60402060 : 0x40000000);
+            if (it.sold) { G.TextC(x + 118, ry + 55, Tr.T("draw_shop.3", "已售出"), 0x80E8D8C0, 16, true); continue; }
+            CaArt.Relic(it.value, x + 36, ry + 40, 24, false);
+            G.TextL(x + 70, ry + 24, d.name, 0xFFFFF4E8, 16, true);
+            Tr.TextWrap(x + 70, ry + 36, 156, d.desc, 0xC0E8D8C0, 12, 16);
+            Ui.Coin(x + 26, ry + 88, 9);
+            G.TextL(x + 40, ry + 88, Convert.ToString(it.price), can ? 0xFFFFD25A : 0xFFFF7A6A, 15, true);
+            if (Ui.Click(x, ry, 236, 110)) {
+                if (r.Buy(i)) { this.meta.GetRelic(it.value); Sfx.Coin(); CaSound.Chest(); this.fx.Burst(x + 36, ry + 40, 30, d.color, 300, 4); this.SaveRun(); }
+                else { this.Toast(Tr.T("draw_shop.4", "金币不足")); Sfx.Tick(); }
+            }
+        }
+        for (int i = 0; i < r.shop.Count; i = i + 1) {
+            ShopItem it = r.shop[i];
+            if (it.kind != 2) { continue; }
+            double x = 860; double y = ry;
+            G.RRect(x, y, 330, 110, 12, 0x40000000);
+            G.TextL(x + 20, y + 26, Tr.T("draw_shop.6", "净化服务：移除一张牌"), 0xFFFFF4E8, 16, true);
+            G.TextL(x + 20, y + 50, Tr.T("draw_shop.7", "精简牌组，关键牌更容易抽到"), 0xC0E8D8C0, 13, false);
+            bool can = !it.sold && r.gold >= it.price;
+            if (CaApp.Btn(x + 20, y + 64, 200, 36, it.sold ? Tr.T("draw_shop.8", "本店已使用") : Tr.F("shop.price", "{0} 金", Convert.ToString(it.price)), can ? 0xFF2E7D4F : 0xFF3A2E4A, can, 15)) {
+                if (r.Buy(i)) { Sfx.Coin(); this.OpenPick(2); return; }
+            }
+        }
+        if (CaApp.Btn(640 - 110, 610, 220, 50, Tr.T("draw_shop.9", "离开（Esc）"), 0xFF6A4A2A, true, 18)) { this.BackToMap(); return; }
+    }
+
+    // ---------------------------------------------------------------- 篝火
+    void DrawRest() {
+        Run r = this.run;
+        this.RunBar();
+        this.HeaderAt(100, Tr.T("draw_rest.1", "篝火"), Tr.T("draw_rest.2", "火光噼啪作响。你可以休息，也可以磨利一张牌。"));
+        double fl = 0.8 + 0.2 * Math.Sin(this.time * 9);
+        G.Glow(640, 300, 200 * fl, 0xFFFF8A3A, 140);
+        CaArt.IconAt(Icon.Flame, 640, 290, 60 * fl, 0xFFFFB04A);
+        G.Rect(590, 340, 100, 12, 0xFF5A3A1E);
+        int heal = r.RestHeal();
+        if (CaApp.Btn(330, 420, 280, 110, "", 0xFF2E7D4F, heal > 0, 18)) { r.hp = r.hp + heal; CaSound.Potion(); this.fx.Burst(470, 470, 30, 0xFF6AF08A, 300, 4); this.Toast(Tr.F("rest.healed", "回复了 {0} 生命", Convert.ToString(heal))); this.BackToMap(); return; }
+        G.TextC(470, 455, Tr.T("draw_rest.3", "休 息"), 0xFFFFF4E8, 24, true);
+        G.TextC(470, 492, Tr.F("op.heal", "回复 {0} 生命", Convert.ToString(heal)), 0xFFD8FFE4, 15, false);
+        bool canUp = false;
+        for (int i = 0; i < r.deck.Count; i = i + 1) { if (r.CanUpgrade(r.deck[i])) { canUp = true; } }
+        if (CaApp.Btn(670, 420, 280, 110, "", 0xFF8A5A2A, canUp, 18)) { this.OpenPick(1); return; }
+        G.TextC(810, 455, Tr.T("draw_rest.4", "锻 造"), 0xFFFFF4E8, 24, true);
+        G.TextC(810, 492, Tr.T("draw_rest.5", "升级一张牌"), 0xFFFFE8C8, 15, false);
+    }
+
+    // ---------------------------------------------------------------- 结算
+    void DrawEnd() {
+        double t = this.screenT;
+        double p = Ease.OutBack(Math.Min(1, t * 2.2));
+        double w = 760; double h = 560; double x = 640 - w / 2; double y = 80 + (1 - p) * 60;
+        Ui.Panel(x, y, w, h, 20);
+        G.TextShadowC(640, y + 50, this.endTitle, this.lastWon ? 0xFFFFE08A : 0xFFFF8A6A, 40, 0xFF000000, 3);
+        int hero = this.mode == 0 && this.run != null ? this.run.hero : this.selHero;
+        CaArt.Portrait(hero, x + 36, y + 96, 150, 190, this.time, 0, true);
+        Tr.TextWrap(x + 210, y + 98, w - 250, this.endSub, 0xFFE8D8C0, 16, 22);
+        if (this.mode == 0 && this.run != null) {
+            Run r = this.run;
+            string[] k = new string[] { Tr.T("draw_end.1", "到达层数"), Tr.T("draw_end.2", "击败精英"), Tr.T("draw_end.3", "击败首领"), Tr.T("draw_end.4", "牌组张数"), Tr.T("draw_shop.5", "遗物"), Tr.T("draw_end.5", "得分") };
+            int[] v = new int[] { r.floors, r.elites, r.bosses, r.deck.Count, r.relics.Count, this.scoreShown };
+            for (int i = 0; i < 6; i = i + 1) {
+                double cx = x + 210 + (i % 3) * 172; double cy = y + 150 + (i / 3) * 64;
+                G.RRect(cx, cy, 160, 56, 10, 0x40000000);
+                G.TextC(cx + 80, cy + 17, k[i], 0xA0E8D8C0, 13, false);
+                double show = Ease.Clamp01((t - 0.4 - i * 0.1) * 3);
+                G.TextC(cx + 80, cy + 39, Convert.ToString((int)Math.Round(v[i] * show)), i == 5 ? 0xFFFFD25A : 0xFFFFF4E8, 21, true);
+            }
+            if (r.daily) { G.TextC(x + 466, y + 292, Tr.F("end.daily_best", "今日挑战最佳 {0}", Convert.ToString(this.meta.dailyBest)), 0xFFB8FFD8, 14, true); }
+        }
+        // 进度与下一个目标
+        double gy = y + 318;
+        G.RRect(x + 30, gy, w - 60, 168, 12, 0x40000000);
+        G.TextL(x + 50, gy + 22, Tr.F("end.stardust", "获得星砂 +{0} · 现有 {1}", Convert.ToString(this.earned), Convert.ToString(this.meta.stardust)), 0xFFFFD36A, 17, true);
+        double ly = gy + 52;
+        int locked = -1;
+        for (int i = 0; i < Db.PlayableHeroes; i = i + 1) { if (!this.meta.HeroUnlocked(i)) { locked = i; break; } }
+        if (locked >= 0) {
+            this.Progress(x + 50, ly, 320, Tr.F("end.next_unlock", "解锁「{0}」", Db.Hero(locked).name), this.meta.stardust, UnlockCost);
+        } else { G.TextL(x + 50, ly + 8, Tr.T("draw_end.6", "六位斗士已全部解锁"), 0xFFB8FFD8, 14, false); }
+        this.Progress(x + 400, ly, 300, Tr.F("end.asc_progress", "升阶进度 · 已解锁至 {0}", Convert.ToString(this.meta.maxAsc)), this.meta.maxAsc, Run.MaxAsc);
+        int na = this.meta.NearestAch();
+        if (na >= 0) { this.Progress(x + 50, ly + 50, 650, Tr.F("end.next_ach", "最近的成就「{0}」：{1}", Meta.AchName(na), Meta.AchDesc(na)), this.meta.AchValue(na), Meta.AchTarget[na]); }
+        if (this.runAch.Count > 0) {
+            string s = Tr.T("draw_end.7", "本局解锁成就：");
+            for (int i = 0; i < this.runAch.Count && i < 4; i = i + 1) { s = s + (i > 0 ? Tr.T("draw_end.8", "、") : "") + Meta.AchName(this.runAch[i]); }
+            G.TextL(x + 50, ly + 102, s, 0xFFB8E0FF, Tr.Fit(s, w - 100, 14, 9), true);
+        }
+        if (this.lastWon && this.mode == 0 && t > 0.8) { CaApp.Stamp(x + w - 84, y + 44, 84, t - 0.8, -12, Tr.T("draw_end.9", "冠军")); }
+        if (CaApp.Btn(x + 60, y + h - 66, 240, 48, Tr.T("draw_pause.5", "回到主菜单"), 0xFF3A2E4A, true, 17)) { this.Go(SMenu); return; }
+        string again = this.mode == 1 ? Tr.T("draw_end.10", "再来一场") : Tr.T("draw_end.11", "再来一局");
+        if (CaApp.Btn(x + w - 300, y + h - 66, 240, 48, again, 0xFFB0452B, true, 17)) {
+            if (this.mode == 1) { this.StartDuel(this.selHero); } else { this.selHero = this.run != null ? this.run.hero : this.selHero; this.selAsc = this.meta.maxAsc; this.Go(SHeroes); }
+        }
+    }
+    void Progress(double x, double y, double w, string label, int v, int target) {
+        G.TextL(x, y, label, 0xFFE8D8C0, 13, false);
+        double f = Math.Min(1.0, (double)v / Math.Max(1, target));
+        G.RRect(x, y + 12, w, 12, 6, 0xFF241C30);
+        G.RGrad(x, y + 12, Math.Max(12, w * f), 12, 6, 0xFFFFE08A, 0xFFC8902A);
+        G.TextR(x + w, y, Convert.ToString(Math.Min(v, target)) + "/" + Convert.ToString(target), 0xC0E8D8C0, 12, true);
+    }
+
+    // ---------------------------------------------------------------- 图鉴
+    void DrawCodex() {
+        string[] tabs = new string[] { Tr.T("draw_codex.1", "卡牌"), Tr.T("draw_shop.5", "遗物"), Tr.T("draw_codex.2", "斗士与对手") };
+        this.Header(Tr.T("draw_codex.3", "图鉴"), Tr.F("codex.sub", "卡牌 {0} · 遗物 {1} · 未遇见的条目显示为问号", Convert.ToString(this.meta.CardsObtained()) + "/" + Convert.ToString(Db.ObtainableCount()), Convert.ToString(this.meta.RelicsObtained()) + "/" + Convert.ToString(Db.Relics().Count)));
+        for (int i = 0; i < 3; i = i + 1) {
+            if (CaApp.Btn(380 + i * 180, 100, 164, 38, tabs[i], i == this.codexTab ? 0xFFB0452B : 0xFF3A2E4A, true, 16)) { this.codexTab = i; this.codexPage = 0; }
+        }
+        if (this.codexTab == 0) { this.CodexCards(); }
+        else if (this.codexTab == 1) { this.CodexRelics(); }
+        else { this.CodexHeroes(); }
+        if (CaApp.Btn(1110, 664, 150, 44, Tr.T("draw_heroes.13", "返回"), 0xFF3A2E4A, true, 16)) { this.Go(SMenu); }
+    }
+    void CodexCards() {
+        string[] fl = new string[] { Tr.T("codex_cards.1", "中立"), Tr.T("codex_cards.2", "绯罗"), Tr.T("codex_cards.3", "岩叔"), Tr.T("codex_cards.4", "夜雀"), Tr.T("codex_cards.5", "澜"), Tr.T("codex_cards.6", "苔婆"), Tr.T("codex_cards.7", "齿轮"), Tr.T("codex_cards.8", "特殊") };
+        for (int i = 0; i < fl.Length; i = i + 1) {
+            int o = i - 1; if (i == 7) { o = 99; }
+            if (o == -1 && this.codexOwner == -2) { this.codexOwner = -1; }
+            if (CaApp.Btn(120 + i * 132, 148, 122, 32, fl[i], this.codexOwner == o ? 0xFF6A4A8A : 0xFF2A2236, true, 14)) { this.codexOwner = o; this.codexPage = 0; }
+        }
+        List<int> ids = new List<int>();
+        List<CardDef> all = Db.Cards();
+        for (int i = 0; i < all.Count; i = i + 1) {
+            CardDef d = all[i];
+            bool special = d.rarity == 5;
+            if (this.codexOwner == 99) { if (special) { ids.Add(i); } }
+            else if (!special && d.owner == this.codexOwner) { ids.Add(i); }
+        }
+        int per = 20;
+        int pages = (ids.Count + per - 1) / per;
+        if (this.codexPage >= pages) { this.codexPage = 0; }
+        double s = 0.68; double cw = CaArt.CW * s + 12; double ch = CaArt.CH * s + 12;
+        int hover = -1; double hx = 0; double hy = 0;
+        for (int k = 0; k < per; k = k + 1) {
+            int i = this.codexPage * per + k;
+            if (i >= ids.Count) { break; }
+            double x = 640 - 10 * cw / 2 + (k % 10) * cw; double y = 196 + (k / 10) * ch;
+            int st = this.meta.CardState(ids[i]);
+            if (st == 0 && Db.Card(ids[i]).rarity != 0) {
+                CaArt.Back(x, y, s, true);
+                G.TextC(x + CaArt.CW * s / 2, y + CaArt.CH * s / 2, "?", 0xFFE8C45A, 40 * s, true);
+            } else {
+                CaArt.Card(ids[i] * 2, x, y, s, 0, false, true);
+                if (st == 1) { G.RRect(x, y, CaArt.CW * s, CaArt.CH * s, 7, 0x70000000); G.TextC(x + CaArt.CW * s / 2, y + CaArt.CH * s - 12, Tr.T("codex_cards.9", "未获得"), 0xFFE8D8C0, Tr.Fit(Tr.T("codex_cards.9", "未获得"), CaArt.CW * s - 8, 11, 7), true); }
+                if (Ui.Hit(x, y, CaArt.CW * s, CaArt.CH * s)) { hover = ids[i]; hx = x; hy = y; }
+            }
+        }
+        if (pages > 1) {
+            if (CaApp.Btn(480, 664, 60, 40, "◀", 0xFF3A2E4A, this.codexPage > 0, 16)) { this.codexPage = this.codexPage - 1; }
+            G.TextC(640, 684, Convert.ToString(this.codexPage + 1) + " / " + Convert.ToString(pages), 0xFFE8D8C0, 15, true);
+            if (CaApp.Btn(740, 664, 60, 40, "▶", 0xFF3A2E4A, this.codexPage < pages - 1, 16)) { this.codexPage = this.codexPage + 1; }
+        }
+        if (hover >= 0) {
+            double bx = hx > 640 ? hx - CaArt.CW * 1.4 - 30 : hx + CaArt.CW * s + 20;
+            double by = Math.Min(720 - CaArt.CH * 1.4 - 10, Math.Max(10, hy - 60));
+            G.RRect(bx - 10, by - 10, CaArt.CW * 2.8 + 50, CaArt.CH * 1.4 + 20, 12, 0xE8140E1C);
+            CaArt.Card(hover * 2, bx, by, 1.4, 0, false, true);
+            CaArt.Card(hover * 2 + 1, bx + CaArt.CW * 1.4 + 30, by, 1.4, 0, false, true);
+        }
+    }
+    void CodexRelics() {
+        List<RelicDef> all = Db.Relics();
+        int hover = -1;
+        for (int i = 0; i < all.Count; i = i + 1) {
+            double x = 140 + (i % 10) * 112; double y = 220 + (i / 10) * 110;
+            int st = this.meta.RelicState(i);
+            CaArt.Relic(i, x, y, 30, st == 0);
+            string rn = st == 0 ? Tr.T("codex_relics.1", "？？？") : all[i].name;
+            G.TextC(x, y + 46, rn, st == 2 ? 0xFFFFF4E8 : 0x90E8D8C0, Tr.Fit(rn, 104, 13, 8), true);
+            if (st > 0 && Ui.Hit(x - 32, y - 32, 64, 64)) { hover = i; }
+        }
+        if (hover >= 0) {
+            string[] rn = new string[] { Tr.T("codex_relics.2", "普通"), Tr.T("codex_relics.3", "稀有"), Tr.T("start_run_battle.1", "首领"), Tr.T("codex_cards.8", "特殊") };
+            Ui.Tip(this.mx + 16, this.my + 10, all[hover].name + " · " + rn[all[hover].rarity], all[hover].desc + (this.meta.RelicState(hover) == 2 ? "" : Tr.T("codex_relics.4", "（尚未获得）")));
+        }
+    }
+    void CodexHeroes() {
+        List<HeroDef> hs = Db.Heroes();
+        for (int i = 0; i < hs.Count; i = i + 1) {
+            double x = 40 + (i % 4) * 302; double y = 158 + (i / 4) * 164;
+            CaArt.Portrait(i, x, y, 96, 124, this.time, 0, true);
+            string tag = i < 6 ? (this.meta.HeroUnlocked(i) ? Tr.T("codex_heroes.1", "斗士") : Tr.T("codex_heroes.2", "斗士 · 未解锁")) : (i <= 8 ? Tr.T("start_run_battle.1", "首领") : (i == 11 ? Tr.T("codex_heroes.3", "教学") : Tr.T("start_run_battle.2", "精英")));
+            G.TextL(x + 106, y + 14, hs[i].name + " · " + hs[i].title, 0xFFFFF4E8, 15, true);
+            G.TextL(x + 106, y + 36, Tr.F("hero.title_hp", "{0} · {1} 生命", tag, Convert.ToString(hs[i].hp)), 0xA0E8D8C0, 12, false);
+            G.TextL(x + 106, y + 58, Tr.F("hero.passive_label", "被动 · {0}", hs[i].passive), hs[i].color2, 13, true);
+            Tr.TextWrap(x + 106, y + 70, 180, hs[i].passiveDesc, 0xB0E8D8C0, 12, 16);
+        }
+    }
+
+    // ---------------------------------------------------------------- 成就
+    void DrawAchieve() {
+        this.Header(Tr.T("draw_menu.8", "成就"), Tr.F("ach.sub", "已完成 {0} / {1} · 每个成就奖励 2 星砂", Convert.ToString(this.meta.AchDoneCount()), Convert.ToString(Meta.AchCount)));
+        for (int i = 0; i < Meta.AchCount; i = i + 1) {
+            double x = 60 + (i / 14) * 590; double y = 104 + (i % 14) * 39;
+            bool done = this.meta.AchIsDone(i);
+            G.RRect(x, y, 570, 34, 8, done ? 0x50806020 : 0x40000000);
+            G.Circle(x + 18, y + 17, 11, done ? 0xFFE8C45A : 0xFF3A3448);
+            if (done) { G.TextC(x + 18, y + 17, "✓", 0xFF201812, 14, true); }
+            G.TextL(x + 38, y + 11, Meta.AchName(i), done ? 0xFFFFE08A : 0xFFFFF4E8, Tr.Fit(Meta.AchName(i), 300, 14, 9), true);
+            G.TextL(x + 38, y + 26, Meta.AchDesc(i), 0xA0E8D8C0, Tr.Fit(Meta.AchDesc(i), 300, 11, 8), false);
+            int v = Math.Min(this.meta.AchValue(i), Meta.AchTarget[i]);
+            double f = (double)v / Meta.AchTarget[i];
+            G.RRect(x + 350, y + 12, 150, 10, 5, 0xFF241C30);
+            if (f > 0) { G.RGrad(x + 350, y + 12, Math.Max(10, 150 * f), 10, 5, done ? 0xFFFFE08A : 0xFF8EC8FF, done ? 0xFFC8902A : 0xFF3A6A9A); }
+            G.TextR(x + 560, y + 17, Convert.ToString(v) + "/" + Convert.ToString(Meta.AchTarget[i]), 0xC0E8D8C0, 12, true);
+        }
+        if (CaApp.Btn(1110, 664, 150, 44, Tr.T("draw_heroes.13", "返回"), 0xFF3A2E4A, true, 16)) { this.Go(SMenu); }
+    }
+    void DrawAchToast() {
+        if (this.achShow < 0) { return; }
+        double a = Math.Min(1, Math.Min(this.achT * 4, (3.2 - this.achT) * 3));
+        double x = 640 - 190; double y = 8 - (1 - a) * 30;
+        G.Shadow(x, y, 380, 52, 12, 14, G.A(0xC0000000, a));
+        G.RRect(x, y, 380, 52, 12, G.A(0xF81A1228, a));
+        G.RStroke(x, y, 380, 52, 12, G.A(0xFFFFD36A, a), 2);
+        CaArt.IconAt(Icon.Crown, x + 28, y + 26, 16, 0xFFF0C85A);
+        G.TextL(x + 52, y + 17, Tr.F("ach.toast", "成就解锁 · {0}", Meta.AchName(this.achShow)), G.A(0xFFFFE08A, a), 15, true);
+        G.TextL(x + 52, y + 37, Tr.F("ach.toast_desc", "{0}（+2 星砂）", Meta.AchDesc(this.achShow)), G.A(0xFFE8D8C0, a), 12, false);
+    }
+
+    // ---------------------------------------------------------------- 设置
+    void DrawSettings() {
+        this.Header(Tr.T("draw_menu.10", "设置"), "");
+        Ui.Panel(150, 100, 600, 560, 16);
+        double y = 150;
+        G.TextL(190, y, Tr.T("draw_settings.1", "音乐音量"), 0xFFFFF4E8, 17, true);
+        int mv = this.Slider(370, y - 18, this.meta.musicVol);
+        if (mv != this.meta.musicVol) { this.meta.musicVol = mv; this.ApplyVolumes(); this.meta.Save(); }
+        y = y + 62;
+        G.TextL(190, y, Tr.T("draw_settings.2", "音效音量"), 0xFFFFF4E8, 17, true);
+        int sv = this.Slider(370, y - 18, this.meta.sfxVol);
+        if (sv != this.meta.sfxVol) { this.meta.sfxVol = sv; this.ApplyVolumes(); this.meta.Save(); }
+        y = y + 62;
+        G.TextL(190, y, Tr.T("draw_settings.3", "动画速度"), 0xFFFFF4E8, 17, true);
+        if (CaApp.Btn(370, y - 20, 150, 40, Tr.T("draw_settings.4", "标准"), this.meta.fastAnim == 0 ? 0xFFB0452B : 0xFF3A2E4A, true, 15)) { this.meta.fastAnim = 0; this.meta.Save(); }
+        if (CaApp.Btn(530, y - 20, 150, 40, Tr.T("draw_settings.5", "快速"), this.meta.fastAnim == 1 ? 0xFFB0452B : 0xFF3A2E4A, true, 15)) { this.meta.fastAnim = 1; this.meta.Save(); }
+        y = y + 62;
+        G.TextL(190, y, Tr.T("settings.language", "语言"), 0xFFFFF4E8, 17, true);
+        if (CaApp.Btn(370, y - 20, 310, 40, Tr.Name(Tr.Code()) + "  ▸", 0xFF2F5C8E, true, 15)) { this.langReturn = SSettings; this.screen = SLang; this.screenT = 0; return; }
+        y = y + 62;
+        G.TextL(190, y, Tr.T("draw_settings.6", "窗口"), 0xFFFFF4E8, 17, true);
+        string fl = KitWin.IsFull() ? Tr.T("settings.windowed", "退出全屏（F11）") : Tr.T("settings.fullscreen", "全屏（F11）");
+        if (CaApp.Btn(370, y - 20, 310, 40, fl, KitWin.IsFull() ? 0xFFB0452B : 0xFF3A2E4A, this.host != null, 15)) { KitWin.Toggle(); }
+        y = y + 62;
+        G.TextL(190, y, Tr.T("codex_heroes.3", "教学"), 0xFFFFF4E8, 17, true);
+        if (CaApp.Btn(370, y - 20, 310, 40, Tr.T("draw_settings.8", "重玩新手教学"), 0xFF3A2E4A, this.screen == SSettings && this.settingsReturn == SMenu, 15)) { this.StartTutorial(); return; }
+        y = y + 62;
+        G.TextL(190, y, Tr.T("draw_settings.9", "存档"), 0xFFFFF4E8, 17, true);
+        string rs = this.resetStage == 0 ? Tr.T("draw_settings.10", "重置全部存档…") : Tr.T("draw_settings.11", "再点一次确认：清除全部进度！");
+        if (CaApp.Btn(370, y - 20, 310, 40, rs, this.resetStage == 0 ? 0xFF5A2A2A : 0xFFC8302A, this.settingsReturn == SMenu, 15)) {
+            if (this.resetStage == 0) { this.resetStage = 1; this.resetT = 4; }
+            else { this.meta.ResetAll(); this.run = null; this.resetStage = 0; this.Toast(Tr.T("draw_settings.12", "存档已重置")); }
+        }
+        if (this.settingsReturn != SMenu) { G.TextC(450, y + 34, Tr.T("draw_settings.13", "（挑战进行中，不能重置存档）"), 0x90E8D8C0, 12, false); }
+        // 操作说明
+        Ui.Panel(780, 100, 450, 560, 16);
+        G.TextL(810, 140, Tr.T("draw_settings.14", "操作说明"), 0xFFF2D58C, 20, true);
+        string[] lines = new string[] {
+            Tr.T("draw_settings.15", "鼠标点击手牌：出牌（攻击自动指向对手）"), Tr.T("draw_settings.16", "数字键 1–9：打出对应手牌"), Tr.T("draw_settings.17", "空格 / E / Enter：结束回合"),
+            Tr.T("draw_settings.18", "Esc：暂停 / 返回上一层"), Tr.T("draw_settings.19", "M：静音开关"), Tr.T("draw_settings.20", "悬停卡牌、遗物、头像：查看详情"),
+            "", Tr.T("draw_settings.21", "护甲在自己的回合开始时清空"), Tr.T("draw_settings.22", "灼烧 / 中毒在回合开始结算后减 1"), Tr.T("draw_settings.23", "虚弱：伤害 -25%；易伤：受伤 +50%"),
+            Tr.T("draw_settings.24", "保留：回合结束不弃掉"), Tr.T("draw_settings.25", "消耗：打出后本场移除"), Tr.T("draw_settings.26", "阵式：打出后整场持续生效"), Tr.T("draw_settings.27", "X 费：消耗全部能量，次数 = X") };
+        for (int i = 0; i < lines.Length; i = i + 1) { G.TextL(810, 180 + i * 31, lines[i], 0xFFE8D8C0, Tr.Fit(lines[i], 400, 14, 9), false); }
+        if (CaApp.Btn(150, 672, 150, 40, Tr.T("draw_settings.28", "返回（Esc）"), 0xFF3A2E4A, true, 15)) { this.Go(this.settingsReturn); }
+    }
+    int Slider(double x, double y, int v) {
+        int nv = v;
+        if (CaApp.Btn(x, y, 40, 36, Tr.T("slider.1", "－"), 0xFF3A2E4A, v > 0, 16)) { nv = v - 1; }
+        for (int i = 0; i < 10; i = i + 1) { G.RRect(x + 50 + i * 21, y + 8, 17, 20, 4, i < v ? 0xFFE8C45A : 0xFF2A2236); }
+        if (CaApp.Btn(x + 266, y, 40, 36, Tr.T("slider.2", "＋"), 0xFF3A2E4A, v < 10, 16)) { nv = v + 1; }
+        if (nv != v) { Sfx.Tick(); }
+        return nv;
+    }
+
+    // 战斗内提示（主会话改的：左上方换行显示，不挡出牌区）
+    void DrawHint() {
+        if (this.screen != SBattle || this.mode == 2 || this.battle == null) { return; }
+        if (this.relicFlash <= 0 || this.relicText == null) { return; }
+        double a = Math.Min(1, this.relicFlash * 2);
+        string s = Tr.F("battle.relic_fx", "遗物生效 · {0}", this.relicText);
+        double w = 430;
+        double tw = w - 66;
+        int lines = (int)Math.Ceiling(G.Measure(s, 15) / tw);
+        if (lines < 1) { lines = 1; }
+        double h = 22 + lines * 21;
+        double x = 24 + (1 - a) * -16; double y = 150;
+        G.Shadow(x, y, w, h, 12, 14, G.A(0xC0000000, a));
+        G.RRect(x, y, w, h, 12, G.A(0xF01A1228, a));
+        G.RStroke(x, y, w, h, 12, G.A(0xFFE2B85C, a), 1.5);
+        G.Circle(x + 26, y + h / 2, 13, G.A(0xFFE2B85C, a));
+        G.TextC(x + 26, y + h / 2, "!", G.A(0xFF201812, a), 18, true);
+        Tr.TextWrap(x + 50, y + 11, tw, s, G.A(0xFFFFF1CF, a), 15, 21);
+    }
+
+    public void Stop(GuiHost h) { this.meta.Save(); this.SaveRun(); }
+
+    // ---------------------------------------------------------------- 巡演
+    void Shot(string n) {
+        if (!Snap.Offscreen()) { Snap.Window(this.tour + "/" + n + ".png"); return; }
+        bool click = this.clicked;
+        this.clicked = false;
+        Canvas c = Snap.BeginOff(1280, 720);
+        this.Frame(c, 1280, 720);
+        Snap.EndOff(this.tour + "/" + n + ".zpx", 1280, 720);
+        this.clicked = click;
+    }
+    void AutoPlayAll() {
+        for (int k = 0; k < 8; k = k + 1) {
+            int p = this.battle.AiPick(0, 1);
+            if (p < 0) { break; }
+            this.battle.Play(0, p);
+        }
+        this.ProcessEvents(); this.SyncHand();
+        for (int i = 0; i < this.handT.Count; i = i + 1) { this.handT[i] = 1; }
+    }
+    void Tour(double dt) {
+        this.tourWait = this.tourWait - dt;
+        if (this.tourWait > 0) { return; }
+        int s = this.tourStep;
+        this.tourStep = this.tourStep + 1;
+        if (s == 0) { this.meta.ResetAll(); this.meta.stardust = 4; this.meta.maxAsc = 3; this.langReturn = SMenu; this.screen = SLang; this.tourWait = 1.0; }
+        else if (s == 1) { this.Shot("ca-00-language"); this.StartTutorial(); this.tourWait = 1.4; }
+        else if (s == 2) { this.Shot("ca-01-tutorial-step1"); this.PlayerPlay(0); this.tourWait = 1.2; }
+        else if (s == 3) { this.Shot("ca-02-tutorial-energy"); this.tutStep = 5; this.battle.f[0].energy = 0; this.tourWait = 0.2; }
+        else if (s == 4) { this.Shot("ca-03-tutorial-endturn"); this.tutStep = -1; this.mode = 0; this.Go(SMenu); this.meta.tutorialDone = 1; this.tourWait = 0.6; }
+        else if (s == 5) { this.Shot("ca-04-menu"); this.mode = 0; this.selHero = 0; this.selAsc = 2; this.Go(SHeroes); this.tourWait = 0.5; }
+        else if (s == 6) { this.Shot("ca-05-heroes"); this.selHero = 4; this.tourWait = 0.3; }
+        else if (s == 7) { this.Shot("ca-06-hero-locked"); this.NewRun(0, 2, false); this.tourWait = 1.8; }
+        else if (s == 8) { this.Shot("ca-07-map"); this.EnterNode(0, 1); this.tourWait = 1.8; }
+        else if (s == 9) { this.Shot("ca-08-battle"); this.PlayerPlay(0); this.tourWait = 0.32; }
+        else if (s == 10) { this.Shot("ca-09-card-play"); this.tourWait = 0.7; }
+        else if (s == 11) { this.AutoPlayAll(); this.battle.f[1].poison = 6; this.battle.f[1].weakT = 2; this.battle.f[0].powTurret = 3; this.tourWait = 0.6; }
+        else if (s == 12) { this.Shot("ca-10-statuses"); this.EndPlayerTurn(); this.tourWait = 1.0; }
+        else if (s == 13) { this.Shot("ca-11-enemy-turn"); this.tourWait = 4.0; }
+        else if (s == 14) {
+            if (this.screen != SBattle) { this.tourWait = 0.1; return; }
+            if (this.battle.turn != 0 || this.anims.Count > 0 || this.endT >= 0) { this.tourStep = 14; this.tourWait = 0.3; return; }
+            this.battle.f[1].hp = 1; this.battle.f[1].block = 0;
+            this.battle.f[0].hand.Clear(); this.battle.f[0].hand.Add(Db.Strike * 2 + 1); this.battle.f[0].energy = 3;
+            this.handT.Clear(); this.SyncHand(); for (int i = 0; i < this.handT.Count; i = i + 1) { this.handT[i] = 1; }
+            this.PlayerPlay(0); this.tourWait = 3.4;
+        }
+        else if (s == 15) { this.Shot("ca-12-reward"); this.run.GainRelic(R.Hourglass); this.run.GainRelic(R.Tinder); this.run.GainRelic(R.Bell); this.run.gold = 320; this.BackToMap(); this.run.row = 1; this.run.col = this.FirstReach(1); this.run.GenShop(); this.Go(SShop); this.tourWait = 0.5; }
+        else if (s == 16) { this.Shot("ca-13-shop"); this.Go(SRest); this.tourWait = 0.5; }
+        else if (s == 17) { this.Shot("ca-14-rest"); this.OpenPick(1); this.tourWait = 0.5; }
+        else if (s == 18) { this.mx = 300; this.my = 200; this.tourWait = 0.2; }
+        else if (s == 19) { this.Shot("ca-15-pick-upgrade"); this.evId = 7; this.evResult = null; this.Go(SEvent); this.tourWait = 0.5; }
+        else if (s == 20) { this.Shot("ca-16-event"); this.evResult = this.run.ResolveEvent(7, 0); this.tourWait = 0.3; }
+        else if (s == 21) { this.Shot("ca-17-event-result"); this.run.row = 6; this.run.col = 0; this.Go(SMap); this.tourWait = 0.5; }
+        else if (s == 22) { this.Shot("ca-18-map-boss"); this.EnterNode(7, 0); this.tourWait = 2.0; }
+        else if (s == 23) { this.Shot("ca-19-boss1"); this.battle.f[1].hp = 0; this.battle.winner = 0; this.endT = 1.7; this.tourWait = 0.6; }
+        else if (s == 24) { this.tourWait = 1.0; }
+        else if (s == 25) { this.Shot("ca-20-boss-reward"); this.showDeck = true; this.tourWait = 0.3; }
+        else if (s == 26) { this.Shot("ca-21-deck"); this.showDeck = false; this.run.act = 2; this.run.row = 7; this.run.col = 0; this.StartRunBattle(Node.Boss); this.tourWait = 2.0; }
+        else if (s == 27) { this.Shot("ca-22-final-boss"); this.paused = true; this.tourWait = 0.3; }
+        else if (s == 28) { this.Shot("ca-23-pause"); this.paused = false; this.battle.f[1].hp = 0; this.battle.winner = 0; this.endT = 1.7; this.tourWait = 2.5; }
+        else if (s == 29) { this.Shot("ca-24-champion"); this.codexTab = 0; this.codexOwner = 0; this.Go(SCodex); this.tourWait = 0.4; }
+        else if (s == 30) { this.Shot("ca-25-codex-cards"); this.codexTab = 1; this.tourWait = 0.3; }
+        else if (s == 31) { this.Shot("ca-26-codex-relics"); this.codexTab = 2; this.tourWait = 0.3; }
+        else if (s == 32) { this.Shot("ca-27-codex-heroes"); this.Go(SAchieve); this.tourWait = 0.4; }
+        else if (s == 33) { this.Shot("ca-28-achievements"); this.settingsReturn = SMenu; this.Go(SSettings); this.tourWait = 0.4; }
+        else if (s == 34) { this.Shot("ca-29-settings"); this.mode = 1; this.selHero = 2; this.duelTier = 2; this.Go(SHeroes); this.tourWait = 0.4; }
+        else if (s == 35) { this.Shot("ca-30-duel-setup"); this.StartDuel(2); this.tourWait = 1.6; }
+        else if (s == 36) { this.Shot("ca-31-duel"); this.battle.f[0].hp = 0; this.battle.winner = 1; this.endT = 1.7; this.tourWait = 2.4; }
+        else if (s == 37) { this.Shot("ca-32-duel-lose"); this.Go(SMenu); this.tourWait = 0.5; }
+        else if (s == 38) { this.Shot("ca-33-menu-after"); System.IO.File.WriteAllText(this.tour + "/missing.txt", Tr.MissingReport()); this.tourDone = true; }
+    }
+    int FirstReach(int row) { for (int c = 0; c < Run.Cols; c = c + 1) { if (this.run.Reachable(row, c)) { return c; } } return 0; }
+}
+
+public class CaMain {
+    static void Main() {
+        string sim = Environment.GetEnvironmentVariable("CA_SIM");
+        if (sim != null && sim != "") {
+            // 无头平衡模拟：不创建窗口（锁屏时 GuiHost 会卡住）
+            int n = Run.SafeInt(Environment.GetEnvironmentVariable("CA_SIM_N"), 50);
+            if (sim == "v") { Bot.verbose = true; for (int g = 0; g < 3; g = g + 1) { Run r = new Run(); r.Start(Run.SafeInt(Environment.GetEnvironmentVariable("CA_SIM_HERO"), 0), 0, 500 + g, false); Bot.PlayRun(r, 2, new KRng(9 + g)); Console.WriteLine("结果 " + (r.won ? "胜" : "败给 " + r.killer) + " deck " + Convert.ToString(r.deck.Count) + " relics " + Convert.ToString(r.relics.Count)); } return; }
+            Bot.Simulate(n, 0);
+            Bot.Simulate(Math.Max(10, n / 2), 5);
+            return;
+        }
+        CaApp.InitLang();
+        if (Environment.GetEnvironmentVariable("CA_HEADLESS") == "1") { new CaApp().RunHeadlessTour(); return; }
+        GuiHost host = new GuiHost(Tr.T("draw_menu.1", "星砂竞技场"), 1280, 720, 16);
+        host.Run(new CaApp());
+    }
+}

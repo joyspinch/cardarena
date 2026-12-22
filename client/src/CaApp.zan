@@ -82,6 +82,8 @@ public class CaApp : IGuiHostLoop {
     }
 
     public void Start(GuiHost h) {
+        bool ready = false;
+        try {
         this.host = h;
         CaApp.InitLang();
         KitWin.Init(h, "zan-cardarena");
@@ -103,6 +105,10 @@ public class CaApp : IGuiHostLoop {
         bool touring = this.tour != null && this.tour != "";
         if (Tr.NeedsPick() && !touring) { this.langReturn = -1; this.screen = SLang; }
         else if (this.meta.tutorialDone == 0 && !touring) { this.StartTutorial(); }
+        ready = true;
+        } finally {
+            if (!ready) { Snap.Close(); CaSound.Shutdown(); Sfx.Shutdown(); }
+        }
     }
     int langReturn = -1;   // -1 = 首次启动（选完进入教学/主菜单）
 
@@ -534,9 +540,13 @@ public class CaApp : IGuiHostLoop {
     public bool tourDone;
     // 无头巡演：锁屏时 GuiHost 不调 Update，直接用固定步长驱动逻辑并离屏截图
     public void RunHeadlessTour() {
-        this.Start(null);
-        int guard = 0;
-        while (!this.tourDone && guard < 20000) { guard = guard + 1; this.Step(1.0 / 30); }
+        try {
+            this.Start(null);
+            int guard = 0;
+            while (!this.tourDone && guard < 20000) { guard = guard + 1; this.Step(1.0 / 30); }
+        } finally {
+            this.Stop(null);
+        }
     }
     void Step(double dt) {
         this.time = this.time + dt;
@@ -1646,7 +1656,15 @@ public class CaApp : IGuiHostLoop {
         Tr.TextWrap(x + 50, y + 11, tw, s, G.A(0xFFFFF1CF, a), 15, 21);
     }
 
-    public void Stop(GuiHost h) { this.meta.Save(); this.SaveRun(); }
+    public void Stop(GuiHost h) {
+        try {
+            if (this.meta != null) { this.meta.Save(); this.SaveRun(); }
+        } finally {
+            Snap.Close();
+            CaSound.Shutdown();
+            Sfx.Shutdown();
+        }
+    }
 
     // ---------------------------------------------------------------- 巡演
     void Shot(string n) {

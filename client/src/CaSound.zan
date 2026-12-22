@@ -17,26 +17,65 @@ public class CaSound {
     static KRng rng;
 
     public static void Init() {
+        CaSound.Shutdown();
         if (!Audio.IsOpen()) { return; }
-        CaSound.rng = new KRng(777);
-        string dir = Path.Combine(Path.GetTempPath(), "zan-cardarena-sfx-v1");
-        if (!Directory.Exists(dir)) { Directory.CreateDirectory(dir); }
-        CaSound.cStep = CaSound.Make(dir, "card", CaSound.Knock(0.05, 600, 0.25));
-        CaSound.cBump = CaSound.Make(dir, "block", CaSound.Arp(new double[] { 220, 330 }, 0.02, 0.25));
-        CaSound.cHit = CaSound.Make(dir, "hit", CaSound.Slash(0.16, 1.0));
-        CaSound.cCrit = CaSound.Make(dir, "crit", CaSound.Slash(0.26, 1.5));
-        CaSound.cHurt = CaSound.Make(dir, "hurt", CaSound.Sweep(320, 90, 0.22, 0.7, true));
-        CaSound.cKill = CaSound.Make(dir, "kill", CaSound.Sweep(500, 1400, 0.18, 0.5, false));
-        CaSound.cPotion = CaSound.Make(dir, "potion", CaSound.Bubbles(0.45));
-        CaSound.cDescend = CaSound.Make(dir, "descend", CaSound.Sweep(600, 120, 0.9, 0.5, false));
-        CaSound.cLevel = CaSound.Make(dir, "level", CaSound.Arp(new double[] { 440, 554.4, 659.3, 880, 1108.7 }, 0.07, 1.1));
-        CaSound.cBolt = CaSound.Make(dir, "bolt", CaSound.Sweep(1400, 300, 0.25, 0.4, true));
-        CaSound.cChest = CaSound.Make(dir, "chest", CaSound.Arp(new double[] { 523.3, 784, 1046.5 }, 0.06, 0.7));
-        CaSound.cTrap = CaSound.Make(dir, "trap", CaSound.Slash(0.2, 0.8));
-        CaSound.cPick = CaSound.Make(dir, "pick", CaSound.Arp(new double[] { 880, 1318.5 }, 0.05, 0.3));
-        CaSound.cRoar = CaSound.Make(dir, "roar", CaSound.Sweep(140, 60, 0.8, 0.8, true));
-        CaSound.music = CaSound.Make(dir, "music", CaSound.Music());
-        CaSound.ok = true;
+        bool ready = false;
+        try {
+            CaSound.rng = new KRng(777);
+            string dir = Path.Combine(Path.GetTempPath(), "zan-cardarena-sfx-v1");
+            if (!Directory.Exists(dir)) { Directory.CreateDirectoryRecursive(dir); }
+            CaSound.cStep = CaSound.Make(dir, "card", CaSound.Knock(0.05, 600, 0.25));
+            CaSound.cBump = CaSound.Make(dir, "block", CaSound.Arp(new double[] { 220, 330 }, 0.02, 0.25));
+            CaSound.cHit = CaSound.Make(dir, "hit", CaSound.Slash(0.16, 1.0));
+            CaSound.cCrit = CaSound.Make(dir, "crit", CaSound.Slash(0.26, 1.5));
+            CaSound.cHurt = CaSound.Make(dir, "hurt", CaSound.Sweep(320, 90, 0.22, 0.7, true));
+            CaSound.cKill = CaSound.Make(dir, "kill", CaSound.Sweep(500, 1400, 0.18, 0.5, false));
+            CaSound.cPotion = CaSound.Make(dir, "potion", CaSound.Bubbles(0.45));
+            CaSound.cDescend = CaSound.Make(dir, "descend", CaSound.Sweep(600, 120, 0.9, 0.5, false));
+            CaSound.cLevel = CaSound.Make(dir, "level", CaSound.Arp(new double[] { 440, 554.4, 659.3, 880, 1108.7 }, 0.07, 1.1));
+            CaSound.cBolt = CaSound.Make(dir, "bolt", CaSound.Sweep(1400, 300, 0.25, 0.4, true));
+            CaSound.cChest = CaSound.Make(dir, "chest", CaSound.Arp(new double[] { 523.3, 784, 1046.5 }, 0.06, 0.7));
+            CaSound.cTrap = CaSound.Make(dir, "trap", CaSound.Slash(0.2, 0.8));
+            CaSound.cPick = CaSound.Make(dir, "pick", CaSound.Arp(new double[] { 880, 1318.5 }, 0.05, 0.3));
+            CaSound.cRoar = CaSound.Make(dir, "roar", CaSound.Sweep(140, 60, 0.8, 0.8, true));
+            CaSound.music = CaSound.Make(dir, "music", CaSound.Music());
+            CaSound.ok = true;
+            ready = true;
+        } finally {
+            if (!ready) {
+                CaSound.Shutdown();
+            }
+        }
+    }
+
+    static void CloseClip(ref AudioClip c) {
+        if (c != null) {
+            c.Close();
+            c = null;
+        }
+    }
+
+    public static void Shutdown() {
+        CaSound.ok = false;
+        if (CaSound.musicVoice != null) {
+            CaSound.musicVoice.Stop();
+            CaSound.musicVoice = null;
+        }
+        CaSound.CloseClip(ref CaSound.cStep);
+        CaSound.CloseClip(ref CaSound.cBump);
+        CaSound.CloseClip(ref CaSound.cHit);
+        CaSound.CloseClip(ref CaSound.cCrit);
+        CaSound.CloseClip(ref CaSound.cHurt);
+        CaSound.CloseClip(ref CaSound.cKill);
+        CaSound.CloseClip(ref CaSound.cPotion);
+        CaSound.CloseClip(ref CaSound.cDescend);
+        CaSound.CloseClip(ref CaSound.cLevel);
+        CaSound.CloseClip(ref CaSound.cBolt);
+        CaSound.CloseClip(ref CaSound.cChest);
+        CaSound.CloseClip(ref CaSound.cTrap);
+        CaSound.CloseClip(ref CaSound.cPick);
+        CaSound.CloseClip(ref CaSound.cRoar);
+        CaSound.CloseClip(ref CaSound.music);
     }
 
     static AudioClip Make(string dir, string name, float[] pcm) {

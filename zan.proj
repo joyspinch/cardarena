@@ -1,0 +1,5 @@
+name = cardarena
+type = gui
+entry = client/src/CaApp.zan
+target = exe
+capabilities = ["Clipboard", "File", "Native", "Net", "Process"]
